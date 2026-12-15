@@ -9,12 +9,14 @@ Strictly unsupervised: never accesses ground truth or candidate source metadata.
 
 from __future__ import annotations
 
+import zipfile
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from numpy.lib import format as np_format
 from scipy import linalg as scipy_linalg
 from scipy import ndimage as ndi
 
@@ -113,6 +115,19 @@ def _normalize_mask_slices(mask: np.ndarray, expected_slices: int) -> np.ndarray
     raise ValueError(f"Expected 2D or 3D mask slices, got shape {arr.shape}.")
 
 
+def _resolve_cuda_device(device: str) -> Any:
+    if not device or not device.strip().lower().startswith("cuda"):
+        return None
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return torch.device(device)
+    except Exception:
+        return None
+    return None
+
+
 def score_candidates_from_patch_features(
     patch_feats: np.ndarray,
     preds_slices: Dict[str, np.ndarray],
@@ -120,6 +135,7 @@ def score_candidates_from_patch_features(
     num_classes: int = 2,
     rca_lambda: float = 10.0,
     n_blocks: int = 4,
+    device: str = "cpu",
 ) -> DinoScoreResult:
     """Score candidate masks against frozen DINOv2 patch features via compactness & spatial RCA.
 
@@ -130,6 +146,7 @@ def score_candidates_from_patch_features(
         num_classes: Number of classes (2 for binary, 5 for Cryo-FIB).
         rca_lambda: L2 ridge regularization penalty for the spatial-block linear RCA probe.
         n_blocks: Spatial checkerboard subdivisions per axis (4 -> 4x4 blocks grouped into 4 folds).
+        device: 'cpu' or 'cuda' (runs Cholesky solves & prototype dot products on GPU).
 
     Returns:
         DinoScoreResult with per-candidate scores and (S, Gh, Gw) RCA error residual maps.
@@ -151,21 +168,8 @@ def score_candidates_from_patch_features(
             mean_rca_residual=np.zeros((num_slices, grid_h, grid_w), dtype=np.float32),
         )
 
-    # Precompute within-slice 4-neighbor cosine distances once across all K candidates.
-    edge_h_dist = (
-        1.0 - np.sum(feats[:, :, :-1, :] * feats[:, :, 1:, :], axis=-1)
-        if grid_w > 1
-        else np.empty((num_slices, grid_h, 0), dtype=np.float32)
-    )
-    edge_v_dist = (
-        1.0 - np.sum(feats[:, :-1, :, :] * feats[:, 1:, :, :], axis=-1)
-        if grid_h > 1
-        else np.empty((num_slices, 0, grid_w), dtype=np.float32)
-    )
-
-    # Precompute 4-fold spatial checkerboard ridge Cholesky factors once across all K candidates.
-    feats_flat = feats.reshape(num_patches, feat_dim).astype(np.float64, copy=False)
-    x_aug = np.concatenate([feats_flat, np.ones((num_patches, 1), dtype=np.float64)], axis=1)
+    torch_device = _resolve_cuda_device(device)
+    use_gpu = torch_device is not None
 
     rows = (np.arange(grid_h, dtype=np.int64) * n_blocks) // max(grid_h, 1)
     cols = (np.arange(grid_w, dtype=np.int64) * n_blocks) // max(grid_w, 1)
@@ -175,18 +179,69 @@ def score_candidates_from_patch_features(
     reg_vec = np.full(feat_dim + 1, float(rca_lambda), dtype=np.float64)
     reg_vec[-1] = 1e-4
 
-    fold_cache: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Any]] = []
-    for fold_id in range(4):
-        te_mask = folds_flat == fold_id
-        tr_mask = ~te_mask
-        if not np.any(te_mask) or not np.any(tr_mask):
-            continue
-        x_tr = x_aug[tr_mask]
-        x_te = x_aug[te_mask]
-        gram = x_tr.T @ x_tr
-        gram[np.diag_indices_from(gram)] += reg_vec
-        cho = scipy_linalg.cho_factor(gram, lower=True, check_finite=False)
-        fold_cache.append((tr_mask, te_mask, x_tr, x_te, cho))
+    if use_gpu:
+        import torch
+
+        feats_gpu = torch.from_numpy(np.ascontiguousarray(feats, dtype=np.float32)).to(torch_device)
+        edge_h_dist = (
+            (1.0 - torch.sum(feats_gpu[:, :, :-1, :] * feats_gpu[:, :, 1:, :], dim=-1))
+            .cpu()
+            .numpy()
+            if grid_w > 1
+            else np.empty((num_slices, grid_h, 0), dtype=np.float32)
+        )
+        edge_v_dist = (
+            (1.0 - torch.sum(feats_gpu[:, :-1, :, :] * feats_gpu[:, 1:, :, :], dim=-1))
+            .cpu()
+            .numpy()
+            if grid_h > 1
+            else np.empty((num_slices, 0, grid_w), dtype=np.float32)
+        )
+        feats_flat_gpu = feats_gpu.reshape(num_patches, feat_dim).to(torch.float64)
+        del feats_gpu
+        x_aug_gpu = torch.cat(
+            [feats_flat_gpu, torch.ones((num_patches, 1), dtype=torch.float64, device=torch_device)],
+            dim=1,
+        )
+        reg_diag_gpu = torch.diag(torch.from_numpy(reg_vec).to(torch_device))
+        folds_gpu = torch.from_numpy(folds_flat).to(torch_device)
+        fold_cache_gpu: List[Tuple[Any, Any, Any, Any, Any]] = []
+        for fold_id in range(4):
+            te_mask = folds_gpu == fold_id
+            tr_mask = ~te_mask
+            if not bool(te_mask.any()) or not bool(tr_mask.any()):
+                continue
+            x_tr = x_aug_gpu[tr_mask]
+            x_te = x_aug_gpu[te_mask]
+            gram = x_tr.T @ x_tr + reg_diag_gpu
+            chol_l = torch.linalg.cholesky(gram)
+            fold_cache_gpu.append((tr_mask, te_mask, x_tr, x_te, chol_l))
+        del x_aug_gpu, reg_diag_gpu, folds_gpu
+    else:
+        edge_h_dist = (
+            1.0 - np.sum(feats[:, :, :-1, :] * feats[:, :, 1:, :], axis=-1)
+            if grid_w > 1
+            else np.empty((num_slices, grid_h, 0), dtype=np.float32)
+        )
+        edge_v_dist = (
+            1.0 - np.sum(feats[:, :-1, :, :] * feats[:, 1:, :, :], axis=-1)
+            if grid_h > 1
+            else np.empty((num_slices, 0, grid_w), dtype=np.float32)
+        )
+        feats_flat = feats.reshape(num_patches, feat_dim).astype(np.float64, copy=False)
+        x_aug = np.concatenate([feats_flat, np.ones((num_patches, 1), dtype=np.float64)], axis=1)
+        fold_cache: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Any]] = []
+        for fold_id in range(4):
+            te_mask = folds_flat == fold_id
+            tr_mask = ~te_mask
+            if not np.any(te_mask) or not np.any(tr_mask):
+                continue
+            x_tr = x_aug[tr_mask]
+            x_te = x_aug[te_mask]
+            gram = x_tr.T @ x_tr
+            gram[np.diag_indices_from(gram)] += reg_vec
+            cho = scipy_linalg.cho_factor(gram, lower=True, check_finite=False)
+            fold_cache.append((tr_mask, te_mask, x_tr, x_te, cho))
 
     candidate_scores: Dict[str, Dict[str, float]] = {}
     rca_residual_by_cand: Dict[str, np.ndarray] = {}
@@ -227,31 +282,65 @@ def score_candidates_from_patch_features(
             continue
 
         # 1. Prototype compactness & prototype margin.
-        protos: Dict[int, np.ndarray] = {}
-        for cls_id in present_classes:
-            cls_mask = hard_flat == cls_id
-            pure_mask = cls_mask & (purity_flat >= 0.65)
-            use_mask = pure_mask if np.any(pure_mask) else cls_mask
-            proto = np.mean(feats_flat[use_mask], axis=0)
-            p_norm = float(np.linalg.norm(proto))
-            protos[cls_id] = proto / max(p_norm, 1e-8)
+        if use_gpu:
+            import torch
 
-        proto_cls_ids = sorted(protos.keys())
-        proto_mat = np.stack([protos[c] for c in proto_cls_ids], axis=0)  # (C_pres, D)
-        sims = feats_flat @ proto_mat.T  # (N, C_pres)
+            hard_flat_gpu = torch.from_numpy(hard_flat.astype(np.int64, copy=False)).to(torch_device)
+            purity_gpu = torch.from_numpy(purity_flat).to(torch_device)
+            proto_list = []
+            for cls_id in sorted(present_classes):
+                cls_mask_g = hard_flat_gpu == cls_id
+                pure_mask_g = cls_mask_g & (purity_gpu >= 0.65)
+                use_mask_g = pure_mask_g if bool(pure_mask_g.any()) else cls_mask_g
+                proto = feats_flat_gpu[use_mask_g].mean(dim=0)
+                proto = proto / torch.linalg.norm(proto).clamp_min(1e-8)
+                proto_list.append(proto)
+            proto_mat_g = torch.stack(proto_list, dim=0)
+            sims_g = feats_flat_gpu @ proto_mat_g.T
+            compact_vals: List[float] = []
+            margin_vals: List[float] = []
+            for idx_c, cls_id in enumerate(sorted(present_classes)):
+                cls_mask_g = hard_flat_gpu == cls_id
+                cls_sims = sims_g[cls_mask_g]
+                own_sim = cls_sims[:, idx_c]
+                compact_vals.append(float(own_sim.mean().item()))
+                if idx_c == 0:
+                    other_sims = cls_sims[:, 1:]
+                elif idx_c == len(present_classes) - 1:
+                    other_sims = cls_sims[:, :-1]
+                else:
+                    other_sims = torch.cat([cls_sims[:, :idx_c], cls_sims[:, idx_c + 1 :]], dim=1)
+                max_other = other_sims.max(dim=1).values
+                margin_vals.append(float((own_sim - max_other).mean().item()))
+            dino_compactness = float(np.mean(compact_vals))
+            dino_proto_margin = float(np.mean(margin_vals))
+            del purity_gpu, proto_mat_g, sims_g
+        else:
+            protos: Dict[int, np.ndarray] = {}
+            for cls_id in present_classes:
+                cls_mask = hard_flat == cls_id
+                pure_mask = cls_mask & (purity_flat >= 0.65)
+                use_mask = pure_mask if np.any(pure_mask) else cls_mask
+                proto = np.mean(feats_flat[use_mask], axis=0)
+                p_norm = float(np.linalg.norm(proto))
+                protos[cls_id] = proto / max(p_norm, 1e-8)
 
-        compact_vals: List[float] = []
-        margin_vals: List[float] = []
-        for idx_c, cls_id in enumerate(proto_cls_ids):
-            cls_mask = hard_flat == cls_id
-            own_sim = sims[cls_mask, idx_c]
-            compact_vals.append(float(np.mean(own_sim)))
-            other_sims = np.delete(sims[cls_mask], idx_c, axis=1)
-            max_other = np.max(other_sims, axis=1)
-            margin_vals.append(float(np.mean(own_sim - max_other)))
+            proto_cls_ids = sorted(protos.keys())
+            proto_mat = np.stack([protos[c] for c in proto_cls_ids], axis=0)
+            sims = feats_flat @ proto_mat.T
 
-        dino_compactness = float(np.mean(compact_vals))
-        dino_proto_margin = float(np.mean(margin_vals))
+            compact_vals = []
+            margin_vals = []
+            for idx_c, cls_id in enumerate(proto_cls_ids):
+                cls_mask = hard_flat == cls_id
+                own_sim = sims[cls_mask, idx_c]
+                compact_vals.append(float(np.mean(own_sim)))
+                other_sims = np.delete(sims[cls_mask], idx_c, axis=1)
+                max_other = np.max(other_sims, axis=1)
+                margin_vals.append(float(np.mean(own_sim - max_other)))
+
+            dino_compactness = float(np.mean(compact_vals))
+            dino_proto_margin = float(np.mean(margin_vals))
 
         # 2. Boundary cosine distance jump vs nearby interior patch edges.
         b_dists: List[np.ndarray] = []
@@ -291,30 +380,66 @@ def score_candidates_from_patch_features(
             dino_boundary_jump = 0.0
 
         # 3. Spatial checkerboard CV Reverse Classification Accuracy (RCA).
-        p_oof = np.zeros((num_patches, num_classes), dtype=np.float64)
-        covered = np.zeros(num_patches, dtype=bool)
-        for tr_mask, te_mask, x_tr, x_te, cho in fold_cache:
-            rhs = x_tr.T @ soft_flat[tr_mask]
-            weights = scipy_linalg.cho_solve(cho, rhs, check_finite=False)
-            p_oof[te_mask] = x_te @ weights
-            covered[te_mask] = True
+        if use_gpu:
+            import torch
 
-        if np.any(covered):
-            pred_oof = np.argmax(p_oof, axis=-1).reshape(num_slices, grid_h, grid_w).astype(np.uint8)
-            if is_multiclass:
-                dino_rca_dice, _ = multiclass_dice(
-                    pred_oof, hard_grid, num_classes=num_classes, ignore_background=True
+            soft_flat_g = torch.from_numpy(np.ascontiguousarray(soft_flat)).to(torch_device)
+            p_oof_g = torch.zeros((num_patches, num_classes), dtype=torch.float64, device=torch_device)
+            covered_g = torch.zeros(num_patches, dtype=torch.bool, device=torch_device)
+            for tr_mask, te_mask, x_tr, x_te, chol_l in fold_cache_gpu:
+                rhs = x_tr.T @ soft_flat_g[tr_mask]
+                weights = torch.cholesky_solve(rhs, chol_l, upper=False)
+                p_oof_g[te_mask] = x_te @ weights
+                covered_g[te_mask] = True
+
+            if bool(covered_g.any()):
+                pred_oof = (
+                    torch.argmax(p_oof_g, dim=-1)
+                    .reshape(num_slices, grid_h, grid_w)
+                    .to(torch.uint8)
+                    .cpu()
+                    .numpy()
                 )
+                if is_multiclass:
+                    dino_rca_dice, _ = multiclass_dice(
+                        pred_oof, hard_grid, num_classes=num_classes, ignore_background=True
+                    )
+                else:
+                    dino_rca_dice = dice_binary(pred_oof > 0, hard_grid > 0)
+                idx_g = torch.arange(num_patches, device=torch_device)
+                p_assigned = p_oof_g[idx_g, hard_flat_gpu]
+                res_g = torch.clamp(1.0 - p_assigned, 0.0, 1.0)
+                res_g = torch.where(covered_g, res_g, torch.zeros_like(res_g))
+                res_map = res_g.reshape(num_slices, grid_h, grid_w).to(torch.float32).cpu().numpy()
             else:
-                dino_rca_dice = dice_binary(pred_oof > 0, hard_grid > 0)
-            p_assigned = p_oof[patch_row_idx, hard_flat]
-            res_map = np.clip(1.0 - p_assigned, 0.0, 1.0).reshape(num_slices, grid_h, grid_w).astype(
-                np.float32
-            )
-            res_map[~covered.reshape(num_slices, grid_h, grid_w)] = 0.0
+                dino_rca_dice = 0.0
+                res_map = np.zeros((num_slices, grid_h, grid_w), dtype=np.float32)
+            del soft_flat_g, p_oof_g, covered_g, hard_flat_gpu
         else:
-            dino_rca_dice = 0.0
-            res_map = np.zeros((num_slices, grid_h, grid_w), dtype=np.float32)
+            p_oof = np.zeros((num_patches, num_classes), dtype=np.float64)
+            covered = np.zeros(num_patches, dtype=bool)
+            for tr_mask, te_mask, x_tr, x_te, cho in fold_cache:
+                rhs = x_tr.T @ soft_flat[tr_mask]
+                weights = scipy_linalg.cho_solve(cho, rhs, check_finite=False)
+                p_oof[te_mask] = x_te @ weights
+                covered[te_mask] = True
+
+            if np.any(covered):
+                pred_oof = np.argmax(p_oof, axis=-1).reshape(num_slices, grid_h, grid_w).astype(np.uint8)
+                if is_multiclass:
+                    dino_rca_dice, _ = multiclass_dice(
+                        pred_oof, hard_grid, num_classes=num_classes, ignore_background=True
+                    )
+                else:
+                    dino_rca_dice = dice_binary(pred_oof > 0, hard_grid > 0)
+                p_assigned = p_oof[patch_row_idx, hard_flat]
+                res_map = np.clip(1.0 - p_assigned, 0.0, 1.0).reshape(num_slices, grid_h, grid_w).astype(
+                    np.float32
+                )
+                res_map[~covered.reshape(num_slices, grid_h, grid_w)] = 0.0
+            else:
+                dino_rca_dice = 0.0
+                res_map = np.zeros((num_slices, grid_h, grid_w), dtype=np.float32)
 
         candidate_scores[name] = {
             "dino_compactness": dino_compactness,
@@ -325,6 +450,9 @@ def score_candidates_from_patch_features(
         rca_residual_by_cand[name] = res_map
         residual_acc += res_map
 
+    if use_gpu:
+        del feats_flat_gpu, fold_cache_gpu
+
     mean_rca_residual = (residual_acc / float(len(names))).astype(np.float32)
     return DinoScoreResult(
         candidate_scores=candidate_scores,
@@ -333,20 +461,41 @@ def score_candidates_from_patch_features(
     )
 
 
+def save_npz_fast(
+    path: Path | str,
+    payload: Dict[str, np.ndarray],
+    compress_level: int = 1,
+) -> None:
+    """Write a .npz archive with configurable zlib compress_level (0=stored, 1=fast, 6=default)."""
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if compress_level <= 0:
+        with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            for key, arr in payload.items():
+                with zf.open(f"{key}.npy", "w", force_zip64=True) as fh:
+                    np_format.write_array(fh, np.asarray(arr), allow_pickle=False)
+    else:
+        with zipfile.ZipFile(
+            out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=int(compress_level)
+        ) as zf:
+            for key, arr in payload.items():
+                with zf.open(f"{key}.npy", "w", force_zip64=True) as fh:
+                    np_format.write_array(fh, np.asarray(arr), allow_pickle=False)
+
+
 def save_dino_cache(
     path: Path | str,
     patch_feats: np.ndarray,
     z_indices: Optional[np.ndarray] = None,
+    compress_level: int = 1,
 ) -> None:
-    """Save extracted DINOv2 patch features to compressed .npz in float16."""
-    out_path = Path(path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    """Save extracted DINOv2 patch features to .npz in float16."""
     payload: Dict[str, np.ndarray] = {
         "patch_feats": np.asarray(patch_feats, dtype=np.float16),
     }
     if z_indices is not None:
         payload["z_indices"] = np.asarray(z_indices, dtype=np.int32)
-    np.savez_compressed(out_path, **payload)
+    save_npz_fast(path, payload, compress_level=compress_level)
 
 
 def load_dino_cache(path: Path | str) -> Tuple[np.ndarray, Optional[np.ndarray]]:
@@ -384,6 +533,13 @@ class DinoV2Extractor:
         self._load_model(model_name=model_name, backend=backend, local_weights=local_weights)
         self.model.eval()
         self.model.to(self.device)
+        self._amp_dtype = torch.float16
+        if self.device.type == "cuda":
+            major, _ = torch.cuda.get_device_capability(self.device)
+            if major >= 8:
+                self._amp_dtype = torch.bfloat16
+                torch.backends.cuda.matmul.allow_tf32 = True
+                torch.backends.cudnn.allow_tf32 = True
 
     def _load_model(
         self,
@@ -455,21 +611,30 @@ class DinoV2Extractor:
     def _round_to_patch(self, size: int) -> int:
         return max(self.patch_size, int(round(size / self.patch_size)) * self.patch_size)
 
-    def _forward_patch_tokens(self, batch_tensor: Any) -> np.ndarray:
-        """Run forward pass on (B, 3, H, W) tensor and return L2-normalized (B, Gh, Gw, D) float32."""
+    def _forward_patch_tokens(
+        self,
+        batch_tensor: Any,
+        target_hw: Optional[Tuple[int, int]] = None,
+    ) -> np.ndarray:
+        """Move batch to GPU, optionally resize on GPU, and return L2-normalized (B, Gh, Gw, D) float32."""
         torch = self._torch
-        b_size, _, height, width = batch_tensor.shape
-        gh = height // self.patch_size
-        gw = width // self.patch_size
+        b_size = int(batch_tensor.shape[0])
 
         ctx = (
-            torch.amp.autocast("cuda", dtype=torch.float16)
+            torch.amp.autocast("cuda", dtype=self._amp_dtype)
             if self.device.type == "cuda"
             else nullcontext()
         )
         with torch.inference_mode():
+            x = batch_tensor.to(self.device, non_blocking=True)
+            if target_hw is not None:
+                x = torch.nn.functional.interpolate(
+                    x, size=target_hw, mode="bilinear", align_corners=False, antialias=True
+                )
+            _, _, height, width = x.shape
+            gh = height // self.patch_size
+            gw = width // self.patch_size
             with ctx:
-                x = batch_tensor.to(self.device, non_blocking=True)
                 if self.backend_used.startswith("timm:"):
                     tokens = self.model.forward_features(x)[:, self._num_prefix :, :]
                 elif self.backend_used.startswith("torch_hub:"):
@@ -490,8 +655,7 @@ class DinoV2Extractor:
         std = torch.tensor(_IMAGENET_STD, dtype=torch.float32).view(1, 3, 1, 1)
         return (t - mean) / std
 
-    def extract_2d(self, img_2d: np.ndarray, long_side: int = 770) -> np.ndarray:
-        """Extract L2-normalized DINOv2 patch grid (1, Gh, Gw, D) for a single 2D image."""
+    def _prepare_2d_chw(self, img_2d: np.ndarray) -> np.ndarray:
         arr = np.asarray(img_2d, dtype=np.float32)
         if arr.ndim == 3 and arr.shape[-1] in (3, 4):
             rgb = arr[..., :3]
@@ -500,33 +664,64 @@ class DinoV2Extractor:
                 norm = np.zeros_like(rgb, dtype=np.float32)
             else:
                 norm = np.clip((rgb - np.float32(lo)) / np.float32(hi - lo), 0.0, 1.0)
-            chw = np.transpose(norm, (2, 0, 1))[None, ...]
+            return np.transpose(norm, (2, 0, 1))
+        if arr.ndim == 3:
+            arr = np.squeeze(arr)
+        lo, hi = np.percentile(arr, [1.0, 99.0])
+        if hi <= lo:
+            norm = np.zeros_like(arr, dtype=np.float32)
         else:
-            if arr.ndim == 3:
-                arr = np.squeeze(arr)
-            lo, hi = np.percentile(arr, [1.0, 99.0])
-            if hi <= lo:
-                norm = np.zeros_like(arr, dtype=np.float32)
-            else:
-                norm = np.clip((arr - np.float32(lo)) / np.float32(hi - lo), 0.0, 1.0)
-            chw = np.repeat(norm[None, None, :, :], 3, axis=1)
+            norm = np.clip((arr - np.float32(lo)) / np.float32(hi - lo), 0.0, 1.0)
+        return np.repeat(norm[None, :, :], 3, axis=0)
 
+    def extract_2d(self, img_2d: np.ndarray, long_side: int = 770) -> np.ndarray:
+        """Extract L2-normalized DINOv2 patch grid (1, Gh, Gw, D) for a single 2D image."""
+        chw = self._prepare_2d_chw(img_2d)[None, ...]
         _, _, h, w = chw.shape
         scale = float(self._round_to_patch(long_side)) / float(max(h, w))
         target_h = self._round_to_patch(int(round(h * scale)))
         target_w = self._round_to_patch(int(round(w * scale)))
-
         t = self._to_imagenet_tensor(chw)
-        t = self._torch.nn.functional.interpolate(
-            t, size=(target_h, target_w), mode="bilinear", align_corners=False, antialias=True
-        )
-        return self._forward_patch_tokens(t)
+        return self._forward_patch_tokens(t, target_hw=(target_h, target_w))
+
+    def extract_2d_batch(
+        self,
+        imgs_2d: Sequence[np.ndarray],
+        long_side: int = 770,
+        batch_size: int = 64,
+    ) -> List[np.ndarray]:
+        """Extract DINOv2 patch grids for a sequence of 2D images grouped by aspect shape."""
+        if not imgs_2d:
+            return []
+        groups: Dict[Tuple[int, int, int, int], List[int]] = {}
+        prepared: List[np.ndarray] = []
+        target_map: Dict[int, Tuple[int, int]] = {}
+        for idx, img in enumerate(imgs_2d):
+            chw = self._prepare_2d_chw(img)
+            prepared.append(chw)
+            _, h, w = chw.shape
+            scale = float(self._round_to_patch(long_side)) / float(max(h, w))
+            th = self._round_to_patch(int(round(h * scale)))
+            tw = self._round_to_patch(int(round(w * scale)))
+            target_map[idx] = (th, tw)
+            groups.setdefault((h, w, th, tw), []).append(idx)
+
+        outputs: List[Optional[np.ndarray]] = [None] * len(imgs_2d)
+        for (_, _, th, tw), idxs in groups.items():
+            for start in range(0, len(idxs), batch_size):
+                sub_idxs = idxs[start : start + batch_size]
+                batch_np = np.stack([prepared[i] for i in sub_idxs], axis=0)
+                t = self._to_imagenet_tensor(batch_np)
+                feats = self._forward_patch_tokens(t, target_hw=(th, tw))
+                for k_i, orig_i in enumerate(sub_idxs):
+                    outputs[orig_i] = feats[k_i : k_i + 1]
+        return [o for o in outputs if o is not None]
 
     def extract_25d_slices(
         self,
         triplets: np.ndarray,
         target_size: int = 518,
-        batch_size: int = 16,
+        batch_size: int = 128,
     ) -> np.ndarray:
         """Extract L2-normalized DINOv2 patch grids (S, Gh, Gw, D) from (S, 3, H, W) 2.5D triplets."""
         arr = np.asarray(triplets, dtype=np.float32)
@@ -543,8 +738,43 @@ class DinoV2Extractor:
         out_batches: List[np.ndarray] = []
         for start in range(0, norm.shape[0], batch_size):
             batch = self._to_imagenet_tensor(norm[start : start + batch_size])
-            batch = self._torch.nn.functional.interpolate(
-                batch, size=(side, side), mode="bilinear", align_corners=False, antialias=True
-            )
-            out_batches.append(self._forward_patch_tokens(batch))
+            out_batches.append(self._forward_patch_tokens(batch, target_hw=(side, side)))
         return np.concatenate(out_batches, axis=0)
+
+    def extract_25d_volumes(
+        self,
+        volume_triplets: Sequence[np.ndarray],
+        target_size: int = 518,
+        batch_size: int = 128,
+    ) -> List[np.ndarray]:
+        """Extract DINOv2 patch grids for multiple 3D volumes in one GPU batch with per-volume norm."""
+        if not volume_triplets:
+            return []
+        side = self._round_to_patch(target_size)
+        groups: Dict[Tuple[int, int], List[Tuple[int, np.ndarray]]] = {}
+        for idx, triplets in enumerate(volume_triplets):
+            arr = np.asarray(triplets, dtype=np.float32)
+            if arr.ndim != 4 or arr.shape[1] != 3:
+                raise ValueError(f"Expected triplets of shape (S, 3, H, W), got {arr.shape}.")
+            lo, hi = np.percentile(arr, [1.0, 99.0])
+            if hi <= lo:
+                norm = np.zeros_like(arr, dtype=np.float32)
+            else:
+                norm = np.clip((arr - np.float32(lo)) / np.float32(hi - lo), 0.0, 1.0)
+            groups.setdefault((arr.shape[2], arr.shape[3]), []).append((idx, norm))
+
+        outputs: List[Optional[np.ndarray]] = [None] * len(volume_triplets)
+        for items in groups.values():
+            norms = [n for _, n in items]
+            counts = [n.shape[0] for n in norms]
+            cat = np.concatenate(norms, axis=0)
+            out_parts: List[np.ndarray] = []
+            for start in range(0, cat.shape[0], batch_size):
+                batch = self._to_imagenet_tensor(cat[start : start + batch_size])
+                out_parts.append(self._forward_patch_tokens(batch, target_hw=(side, side)))
+            all_feats = np.concatenate(out_parts, axis=0)
+            cursor = 0
+            for (orig_idx, _), cnt in zip(items, counts):
+                outputs[orig_idx] = all_feats[cursor : cursor + cnt]
+                cursor += cnt
+        return [o for o in outputs if o is not None]

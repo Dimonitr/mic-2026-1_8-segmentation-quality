@@ -17,7 +17,10 @@ for p in (SRC_DIR, SCRIPTS_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from segqual.consensus import run_consensus_baselines
+from segqual.dino_features import save_npz_fast, score_candidates_from_patch_features
 from segqual.fusion import build_review_queue
+from segqual.image_morph import compute_image_morph_features
 from visualize_uncertainty import (
     render_3d_z_montage,
     render_gt_inspection_figure,
@@ -177,6 +180,83 @@ class TestReviewQueue(unittest.TestCase):
         self.assertTrue(
             np.allclose(q1["review_priority_score"].to_numpy(), q2["review_priority_score"].to_numpy())
         )
+
+
+class TestConcurrencyAndGPU(unittest.TestCase):
+    def test_threaded_image_morph_and_fast_npz(self) -> None:
+        rng = np.random.default_rng(2026)
+        raw = rng.normal(50.0, 10.0, size=(8, 48, 48)).astype(np.float32)
+        preds = {
+            f"m{i}": (rng.random((8, 48, 48)) > (0.4 + 0.05 * i)).astype(np.uint8)
+            for i in range(4)
+        }
+        z_idx = np.array([1, 3, 5, 7], dtype=int)
+        res_seq = compute_image_morph_features(
+            raw[z_idx], preds, is_multiclass=False, num_classes=2, z_indices=z_idx, num_workers=1
+        )
+        res_thr = compute_image_morph_features(
+            raw[z_idx], preds, is_multiclass=False, num_classes=2, z_indices=z_idx, num_workers=4
+        )
+        for name in preds:
+            for k in res_seq[name]:
+                self.assertAlmostEqual(res_seq[name][k], res_thr[name][k], places=6)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "fast.npz"
+            arr = rng.integers(0, 255, size=(8, 32, 32), dtype=np.uint8)
+            save_npz_fast(p, {"entropy_u8": arr}, compress_level=1)
+            with np.load(p) as loaded:
+                self.assertTrue(np.array_equal(loaded["entropy_u8"], arr))
+
+    def test_cuda_equivalence_when_available(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA GPU not available")
+
+        rng = np.random.default_rng(99)
+        raw = rng.normal(100.0, 15.0, size=(12, 32, 32)).astype(np.float32)
+        preds_bin = {
+            f"p{i}": (rng.random((12, 32, 32)) > (0.5 + 0.05 * i)).astype(np.uint8)
+            for i in range(4)
+        }
+
+        c_cpu = run_consensus_baselines(preds_bin, is_multiclass=False, num_classes=2, device="cpu")
+        c_gpu = run_consensus_baselines(preds_bin, is_multiclass=False, num_classes=2, device="cuda")
+        for m in c_cpu.method_scores:
+            for k in c_cpu.method_scores[m]:
+                self.assertAlmostEqual(c_cpu.method_scores[m][k], c_gpu.method_scores[m][k], places=5)
+        self.assertTrue(np.array_equal(c_cpu.majority_mask, c_gpu.majority_mask))
+        self.assertTrue(np.array_equal(c_cpu.staple_mask, c_gpu.staple_mask))
+        self.assertTrue(np.allclose(c_cpu.entropy_map, c_gpu.entropy_map, atol=1e-5))
+
+        z_idx = np.array([2, 5, 8], dtype=int)
+        m_cpu = compute_image_morph_features(
+            raw[z_idx], preds_bin, is_multiclass=False, num_classes=2, z_indices=z_idx, device="cpu"
+        )
+        m_gpu = compute_image_morph_features(
+            raw[z_idx], preds_bin, is_multiclass=False, num_classes=2, z_indices=z_idx, device="cuda"
+        )
+        for cand in preds_bin:
+            for k in m_cpu[cand]:
+                self.assertAlmostEqual(m_cpu[cand][k], m_gpu[cand][k], places=4)
+
+        feats = rng.normal(size=(3, 12, 12, 16)).astype(np.float32)
+        preds_sl = {k: v[z_idx] for k, v in preds_bin.items()}
+        d_cpu = score_candidates_from_patch_features(
+            feats, preds_sl, is_multiclass=False, num_classes=2, device="cpu"
+        )
+        d_gpu = score_candidates_from_patch_features(
+            feats, preds_sl, is_multiclass=False, num_classes=2, device="cuda"
+        )
+        for cand in preds_bin:
+            for k in d_cpu.candidate_scores[cand]:
+                self.assertAlmostEqual(
+                    d_cpu.candidate_scores[cand][k], d_gpu.candidate_scores[cand][k], places=4
+                )
+        self.assertTrue(np.allclose(d_cpu.mean_rca_residual, d_gpu.mean_rca_residual, atol=1e-4))
 
 
 if __name__ == "__main__":

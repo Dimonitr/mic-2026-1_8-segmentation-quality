@@ -6,8 +6,9 @@ All returned metrics are oriented so that HIGHER values indicate BETTER predicte
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy import ndimage as ndi
@@ -305,23 +306,101 @@ def _compute_3d_surface_to_volume_ratio(mask_3d: np.ndarray) -> float:
     return float(area) / float(vol)
 
 
+def _resolve_cuda_device(device: str) -> Any:
+    if not device or not device.strip().lower().startswith("cuda"):
+        return None
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return torch.device(device)
+    except Exception:
+        return None
+    return None
+
+
+def _compute_3d_z_cont_and_sv_gpu(
+    names: List[str],
+    preds_dict: Dict[str, np.ndarray],
+    torch_device: Any,
+) -> Dict[str, Tuple[float, float]]:
+    """Compute exact z_slice_continuity and 6-neighbor surface/volume ratio on GPU for all K masks."""
+    import torch
+
+    k = len(names)
+    ref_shape = preds_dict[names[0]].shape
+    z_dim, h, w = ref_shape
+
+    m = torch.empty((k, z_dim, h, w), dtype=torch.bool, device=torch_device)
+    for i, name in enumerate(names):
+        arr = np.ascontiguousarray(preds_dict[name] > 0, dtype=bool)
+        m[i].copy_(torch.from_numpy(arr))
+
+    if z_dim > 1:
+        a = m[:, :-1]
+        b = m[:, 1:]
+        sa = a.sum(dim=(2, 3), dtype=torch.float32)
+        sb = b.sum(dim=(2, 3), dtype=torch.float32)
+        inter = (a & b).sum(dim=(2, 3), dtype=torch.float32)
+        denom = sa + sb
+        valid = denom > 0
+        dices = torch.where(valid, (2.0 * inter) / denom.clamp_min(1.0), torch.zeros_like(denom))
+        n_valid = valid.sum(dim=1)
+        z_cont = torch.where(
+            n_valid > 0, dices.sum(dim=1) / n_valid.clamp_min(1).float(), torch.ones(k, device=torch_device)
+        )
+        del a, b, sa, sb, inter, denom, valid, dices, n_valid
+    else:
+        z_cont = torch.ones(k, dtype=torch.float32, device=torch_device)
+
+    vol = m.sum(dim=(1, 2, 3), dtype=torch.float64)
+    area = torch.zeros(k, dtype=torch.float64, device=torch_device)
+    if h > 1:
+        area += (m[:, :, 1:, :] != m[:, :, :-1, :]).sum(dim=(1, 2, 3), dtype=torch.float64)
+    if w > 1:
+        area += (m[:, :, :, 1:] != m[:, :, :, :-1]).sum(dim=(1, 2, 3), dtype=torch.float64)
+    if z_dim > 1:
+        area += (m[:, 1:, :, :] != m[:, :-1, :, :]).sum(dim=(1, 2, 3), dtype=torch.float64)
+    area += m[:, :, 0, :].sum(dim=(1, 2), dtype=torch.float64) + m[:, :, -1, :].sum(
+        dim=(1, 2), dtype=torch.float64
+    )
+    area += m[:, :, :, 0].sum(dim=(1, 2), dtype=torch.float64) + m[:, :, :, -1].sum(
+        dim=(1, 2), dtype=torch.float64
+    )
+    area += m[:, 0, :, :].sum(dim=(1, 2), dtype=torch.float64) + m[:, -1, :, :].sum(
+        dim=(1, 2), dtype=torch.float64
+    )
+    sv = torch.where(vol > 0, area / vol.clamp_min(1.0), torch.zeros_like(vol))
+    del m, vol, area
+
+    z_cont_cpu = z_cont.cpu().numpy()
+    sv_cpu = sv.cpu().numpy()
+    del z_cont, sv
+    return {name: (float(z_cont_cpu[i]), float(sv_cpu[i])) for i, name in enumerate(names)}
+
+
 def _compute_3d_binary_morphology(
-    mask_3d: np.ndarray, sampled_z: Sequence[int]
+    mask_3d: np.ndarray,
+    sampled_z: Sequence[int],
+    precomputed_z_cont: Optional[float] = None,
+    precomputed_sv: Optional[float] = None,
 ) -> Dict[str, float]:
     """Compute 3D Z-continuity, surface/volume ratio, 2D slice stability, and speckle metrics."""
     z_dim = mask_3d.shape[0]
 
-    # Adjacent Z-slice Dice continuity over slice pairs containing foreground.
-    pair_dices: List[float] = []
-    for z in range(z_dim - 1):
-        a = mask_3d[z] > 0
-        b = mask_3d[z + 1] > 0
-        if not np.any(a) and not np.any(b):
-            continue
-        pair_dices.append(dice_binary(a, b))
-    z_continuity = float(np.mean(pair_dices)) if pair_dices else 1.0
+    if precomputed_z_cont is not None:
+        z_continuity = precomputed_z_cont
+    else:
+        pair_dices: List[float] = []
+        for z in range(z_dim - 1):
+            a = mask_3d[z] > 0
+            b = mask_3d[z + 1] > 0
+            if not np.any(a) and not np.any(b):
+                continue
+            pair_dices.append(dice_binary(a, b))
+        z_continuity = float(np.mean(pair_dices)) if pair_dices else 1.0
 
-    sv_ratio = _compute_3d_surface_to_volume_ratio(mask_3d)
+    sv_ratio = precomputed_sv if precomputed_sv is not None else _compute_3d_surface_to_volume_ratio(mask_3d)
 
     # 2D morphological stability on sampled slices containing foreground.
     stab_vals: List[float] = []
@@ -381,6 +460,8 @@ def compute_image_morph_features(
     num_classes: int = 2,
     z_indices: Optional[np.ndarray] = None,
     fg_union_mask: Optional[np.ndarray] = None,
+    device: str = "cpu",
+    num_workers: int = 1,
 ) -> Dict[str, Dict[str, float]]:
     """Compute raw-image alignment and morphological/topological quality features per candidate.
 
@@ -391,6 +472,8 @@ def compute_image_morph_features(
         num_classes: Number of classes (2 for binary, 5 for Cryo-FIB).
         z_indices: Indices along Z corresponding to `raw_slices` when masks are 3D.
         fg_union_mask: Optional candidate-union foreground mask used to define local ROIs in 3D.
+        device: 'cpu' or 'cuda' (accelerates 3D Z-continuity and surface/volume computation).
+        num_workers: Number of worker threads for per-candidate scipy/numpy computation.
 
     Returns:
         Dictionary mapping candidate name -> feature dictionary (higher = better quality).
@@ -420,8 +503,7 @@ def compute_image_morph_features(
             if np.any(union_2d):
                 roi_2d = ndi.binary_dilation(union_2d, iterations=12)
 
-        results: Dict[str, Dict[str, float]] = {}
-        for name in names:
+        def _worker_2d(name: str) -> Dict[str, float]:
             m = preds_dict[name]
             img_feats = _score_slice_image_alignment(
                 slice_stats, m, is_multiclass=is_multiclass, num_classes=num_classes, roi_mask=roi_2d
@@ -429,7 +511,6 @@ def compute_image_morph_features(
             if is_multiclass:
                 morph_feats = _compute_2d_multiclass_morphology(m, num_classes=num_classes)
             else:
-                # 2D binary fallback morphology.
                 m_bin = m > 0
                 lbl, n_comp = ndi.label(m_bin, structure=_STRUCT_3X3)
                 sizes = np.bincount(lbl.ravel())[1:]
@@ -444,8 +525,13 @@ def compute_image_morph_features(
                     "neg_speckle_area_frac": -float(np.sum(sizes[tiny_mask]) / max(total_fg, 1)),
                     "neg_frag_log": -float(np.log1p(n_comp)),
                 }
-            results[name] = {**img_feats, **morph_feats}
-        return results
+            return {**img_feats, **morph_feats}
+
+        if num_workers > 1 and len(names) > 1:
+            with ThreadPoolExecutor(max_workers=min(num_workers, len(names))) as pool:
+                vals = list(pool.map(_worker_2d, names))
+            return {name: val for name, val in zip(names, vals)}
+        return {name: _worker_2d(name) for name in names}
 
     if ref_mask.ndim == 3:
         slices_3d = np.asarray(raw_slices)
@@ -475,8 +561,14 @@ def compute_image_morph_features(
                 u2 = np.any(np.stack([preds_dict[n][int(z)] > 0 for n in names], axis=0), axis=0)
             roi_list.append(ndi.binary_dilation(u2, iterations=12) if np.any(u2) else None)
 
-        results = {}
-        for name in names:
+        torch_device = _resolve_cuda_device(device)
+        gpu_3d_stats = (
+            _compute_3d_z_cont_and_sv_gpu(names, preds_dict, torch_device)
+            if torch_device is not None
+            else {}
+        )
+
+        def _worker_3d(name: str) -> Dict[str, float]:
             vol = preds_dict[name]
             slice_aligns: List[Dict[str, float]] = []
             for s_i, z in enumerate(z_idx_arr):
@@ -506,8 +598,16 @@ def compute_image_morph_features(
                     "region_texture_r2": 0.0,
                 }
 
-            morph_3d = _compute_3d_binary_morphology(vol, z_idx_arr)
-            results[name] = {**align_agg, **morph_3d}
-        return results
+            zc, sv = gpu_3d_stats.get(name, (None, None))
+            morph_3d = _compute_3d_binary_morphology(
+                vol, z_idx_arr, precomputed_z_cont=zc, precomputed_sv=sv
+            )
+            return {**align_agg, **morph_3d}
+
+        if num_workers > 1 and len(names) > 1:
+            with ThreadPoolExecutor(max_workers=min(num_workers, len(names))) as pool:
+                vals = list(pool.map(_worker_3d, names))
+            return {name: val for name, val in zip(names, vals)}
+        return {name: _worker_3d(name) for name in names}
 
     raise ValueError(f"Unsupported mask dimensionality {ref_mask.ndim}; expected 2 or 3.")

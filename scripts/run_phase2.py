@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -217,9 +218,9 @@ def _extract_dataset_features(
 
     for idx, rec in enumerate(records, start=1):
         sample_t0 = time.perf_counter()
-        _, preds, gt = load_sample(rec, load_image=False)
+        _, preds, gt = load_sample(rec, load_image=False, num_workers=args.num_workers)
         cons = run_consensus_baselines(
-            preds, is_multiclass=rec.is_multiclass, num_classes=rec.num_classes
+            preds, is_multiclass=rec.is_multiclass, num_classes=rec.num_classes, device=args.device
         )
 
         ref_shape = next(iter(preds.values())).shape
@@ -243,6 +244,8 @@ def _extract_dataset_features(
             num_classes=rec.num_classes,
             z_indices=z_indices,
             fg_union_mask=cons.fg_union_mask,
+            device=args.device,
+            num_workers=args.num_workers,
         )
 
         dino_res = None
@@ -284,7 +287,7 @@ def _extract_dataset_features(
                 if is_3d:
                     triplets = load_25d_slice_triplets(rec.image_path, z_indices)  # type: ignore[arg-type]
                     patch_feats = ext.extract_25d_slices(
-                        triplets, target_size=args.dino_3d_size, batch_size=16
+                        triplets, target_size=args.dino_3d_size, batch_size=args.dino_batch_size
                     )
                 else:
                     patch_feats = ext.extract_2d(raw_for_morph, long_side=args.dino_long_side)
@@ -297,6 +300,7 @@ def _extract_dataset_features(
                 preds_slices=preds_for_dino,
                 is_multiclass=rec.is_multiclass,
                 num_classes=rec.num_classes,
+                device=args.device,
             )
 
         gt_scores = (
@@ -430,6 +434,8 @@ def main() -> None:
     parser.add_argument("--dino-local-weights", type=Path, default=None)
     parser.add_argument("--dino-long-side", type=int, default=770)
     parser.add_argument("--dino-3d-size", type=int, default=518)
+    parser.add_argument("--dino-batch-size", type=int, default=128)
+    parser.add_argument("--num-workers", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument("--num-3d-slices", type=int, default=16)
     parser.add_argument("--skip-dino", action="store_true")
     parser.add_argument("--use-dino-cache", action=argparse.BooleanOptionalAction, default=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -208,18 +209,38 @@ def _normalize_mask(arr: np.ndarray, is_multiclass: bool) -> np.ndarray:
     return (arr > 0).astype(np.uint8)
 
 
+def _read_and_normalize_mask(path: Path, is_multiclass: bool) -> np.ndarray:
+    return _normalize_mask(tifffile.imread(path), is_multiclass)
+
+
 def load_sample(
-    record: SampleRecord, load_image: bool = False
+    record: SampleRecord, load_image: bool = False, num_workers: int = 1
 ) -> Tuple[Optional[np.ndarray], Dict[str, np.ndarray], Optional[np.ndarray]]:
     """Load candidate prediction masks (and optionally raw image / GT) for a sample."""
     image: Optional[np.ndarray] = None
     if load_image:
         image = tifffile.imread(record.image_path)
 
+    pred_items = list(record.pred_paths.items())
+    if num_workers > 1 and len(pred_items) > 1:
+        max_w = min(num_workers, len(pred_items))
+        with ThreadPoolExecutor(max_workers=max_w) as pool:
+            loaded_list = list(
+                pool.map(
+                    lambda item: _read_and_normalize_mask(item[1], record.is_multiclass),
+                    pred_items,
+                )
+            )
+        raw_preds = [(name, mask) for (name, _), mask in zip(pred_items, loaded_list)]
+    else:
+        raw_preds = [
+            (name, _read_and_normalize_mask(path, record.is_multiclass))
+            for name, path in pred_items
+        ]
+
     preds: Dict[str, np.ndarray] = {}
     ref_shape: Optional[Tuple[int, ...]] = None
-    for name, path in record.pred_paths.items():
-        mask = _normalize_mask(tifffile.imread(path), record.is_multiclass)
+    for name, mask in raw_preds:
         if ref_shape is None:
             ref_shape = mask.shape
         elif mask.shape != ref_shape:

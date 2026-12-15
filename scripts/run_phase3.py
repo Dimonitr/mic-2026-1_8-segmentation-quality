@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import sys
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,6 +41,7 @@ from segqual.dino_features import (
     DinoV2Extractor,
     load_dino_cache,
     save_dino_cache,
+    save_npz_fast,
     score_candidates_from_patch_features,
 )
 from segqual.fusion import (
@@ -172,6 +175,37 @@ def _save_review_queue_plot(
     return stats
 
 
+def _default_chunk_size(dataset_name: str, override: int) -> int:
+    if override > 0:
+        return override
+    if dataset_name == "sct":
+        return 4
+    if dataset_name == "cryoet":
+        return 8
+    return 32
+
+
+def _ensure_extractor(
+    extractor_holder: Dict[str, Optional[DinoV2Extractor]], args: argparse.Namespace
+) -> DinoV2Extractor:
+    if extractor_holder["extractor"] is None:
+        print(
+            f"  Initializing DinoV2Extractor(model={args.dino_model}, "
+            f"device={args.device}, backend={args.dino_backend})..."
+        )
+        extractor_holder["extractor"] = DinoV2Extractor(
+            model_name=args.dino_model,
+            device=args.device,
+            backend=args.dino_backend,
+            local_weights=args.dino_local_weights,
+        )
+        print(
+            f"  Loaded {extractor_holder['extractor'].backend_used} on "
+            f"{extractor_holder['extractor'].device}."
+        )
+    return extractor_holder["extractor"]
+
+
 def _process_dataset_phase3(
     dataset_name: str,
     args: argparse.Namespace,
@@ -182,6 +216,64 @@ def _process_dataset_phase3(
     records = discover_dataset(dataset_name, args.data_root, gt_only=False)
     print(f"[Phase3:{dataset_name}] Discovered {len(records)} total samples.")
 
+    std_csv = args.output_dir / f"{dataset_name}_standardized.csv"
+    rank_csv = args.output_dir / f"{dataset_name}_final_rankings.csv"
+    queue_csv = args.output_dir / f"{dataset_name}_review_queue.csv"
+    if args.resume and std_csv.is_file() and rank_csv.is_file() and queue_csv.is_file():
+        print(f"[Phase3:{dataset_name}] --resume: reusing completed CSV outputs in {args.output_dir}.")
+        df_std = pd.read_csv(std_csv)
+        df_final = pd.read_csv(rank_csv)
+        queue_df = pd.read_csv(queue_csv)
+        queue_stats: Dict[str, float] = {}
+        q_plot = args.output_dir / "plots" / f"{dataset_name}_review_queue.png"
+        if args.save_plots and not queue_df.empty:
+            queue_stats = _save_review_queue_plot(
+                q_plot, dataset_name=dataset_name, queue_df=queue_df, df_std=df_std
+            )
+        gt_eval_cols = [
+            c
+            for c in (
+                "mean_pairwise_dice",
+                "staple_soft_dice",
+                "fam_morph",
+                "fam_image",
+                "fam_dino",
+                "zs_no_dino",
+                "zs_equal_all",
+                "zs_balanced_all",
+                "final_score",
+            )
+            if c in df_std.columns and not df_std[c].isna().all()
+        ]
+        gt_eval = evaluate_scoring_columns(df_std, score_cols=gt_eval_cols)
+        prev_spatial: Dict[str, float] = {}
+        prev_sum = args.output_dir / "phase3_summary.json"
+        if prev_sum.is_file():
+            try:
+                prev_data = json.loads(prev_sum.read_text(encoding="utf-8"))
+                prev_spatial = (
+                    prev_data.get("datasets", {})
+                    .get(dataset_name, {})
+                    .get("spatial_error_eval", {})
+                )
+            except Exception:
+                prev_spatial = {}
+        summary = {
+            "dataset": dataset_name,
+            "num_total_samples": len(records),
+            "num_gt_samples": int(sum(1 for r in records if r.gt_path is not None)),
+            "elapsed_sec": 0.0,
+            "spatial_error_eval": prev_spatial,
+            "gt_ranking_eval": gt_eval,
+            "review_queue_stats": queue_stats,
+            "top5_review_samples": queue_df.head(5)[
+                ["priority_rank", "sample_id", "priority_tier", "disagreement_score", "top1_candidate"]
+            ].to_dict(orient="records")
+            if not queue_df.empty
+            else [],
+        }
+        return df_std, df_final, queue_df, summary
+
     rows: List[Dict[str, Any]] = []
     spatial_records: List[Dict[str, float]] = []
 
@@ -189,183 +281,262 @@ def _process_dataset_phase3(
     read_cache_dir = args.dino_cache_dir / dataset_name if args.dino_cache_dir is not None else None
     unc_map_dir = args.output_dir / "uncertainty_maps" / dataset_name
 
-    for idx, rec in enumerate(records, start=1):
-        sample_t0 = time.perf_counter()
-        _, preds, gt = load_sample(rec, load_image=False)
-        cons = run_consensus_baselines(
-            preds, is_multiclass=rec.is_multiclass, num_classes=rec.num_classes
-        )
+    chunk_size = _default_chunk_size(dataset_name, args.sample_chunk_size)
+    io_workers = min(4, max(1, args.num_workers))
 
-        ref_shape = next(iter(preds.values())).shape
-        is_3d = len(ref_shape) == 3
+    with ThreadPoolExecutor(max_workers=io_workers) as io_pool:
+        for chunk_start in range(0, len(records), chunk_size):
+            chunk_recs = records[chunk_start : chunk_start + chunk_size]
+            chunk_items: List[Dict[str, Any]] = []
+            uncached_indices: List[int] = []
+            write_futures: List[Future[Any]] = []
 
-        if is_3d:
-            z_indices = select_informative_z_indices(cons.fg_union_mask, n_slices=args.num_3d_slices)
-            raw_for_morph = load_sampled_slices(rec.image_path, z_indices)
-            preds_for_dino = {k: v[z_indices] for k, v in preds.items()}
-            slice_h, slice_w = ref_shape[1], ref_shape[2]
-        else:
-            z_indices = None
-            raw_for_morph = load_mid_slice(rec.image_path)
-            preds_for_dino = preds
-            slice_h, slice_w = ref_shape[0], ref_shape[1]
+            # Stage A: Parallel TIFF load + GPU consensus + cache lookup / slice prep.
+            for local_i, rec in enumerate(chunk_recs):
+                item_t0 = time.perf_counter()
+                _, preds, gt = load_sample(rec, load_image=False, num_workers=args.num_workers)
+                cons = run_consensus_baselines(
+                    preds,
+                    is_multiclass=rec.is_multiclass,
+                    num_classes=rec.num_classes,
+                    device=args.device,
+                )
 
-        morph_feats = compute_image_morph_features(
-            raw_slices=raw_for_morph,
-            preds_dict=preds,
-            is_multiclass=rec.is_multiclass,
-            num_classes=rec.num_classes,
-            z_indices=z_indices,
-            fg_union_mask=cons.fg_union_mask,
-        )
+                ref_shape = next(iter(preds.values())).shape
+                is_3d = len(ref_shape) == 3
 
-        dino_res = None
-        mean_rca_scalar = float("nan")
-        if not args.skip_dino:
-            patch_feats: Optional[np.ndarray] = None
-            candidate_caches: List[Path] = []
-            if read_cache_dir is not None:
-                candidate_caches.append(read_cache_dir / f"{rec.sample_id}.npz")
-            candidate_caches.append(write_cache_dir / f"{rec.sample_id}.npz")
-
-            for cp in candidate_caches:
-                if cp.is_file():
-                    cached_feats, cached_z = load_dino_cache(cp)
-                    if z_indices is None or (
-                        cached_z is not None and np.array_equal(cached_z, z_indices)
-                    ):
-                        patch_feats = cached_feats
-                        break
-
-            if patch_feats is None:
-                if extractor_holder["extractor"] is None:
-                    print(
-                        f"  Initializing DinoV2Extractor(model={args.dino_model}, "
-                        f"device={args.device}, backend={args.dino_backend})..."
-                    )
-                    extractor_holder["extractor"] = DinoV2Extractor(
-                        model_name=args.dino_model,
-                        device=args.device,
-                        backend=args.dino_backend,
-                        local_weights=args.dino_local_weights,
-                    )
-                    print(
-                        f"  Loaded {extractor_holder['extractor'].backend_used} on "
-                        f"{extractor_holder['extractor'].device}."
-                    )
-                ext = extractor_holder["extractor"]
                 if is_3d:
-                    triplets = load_25d_slice_triplets(rec.image_path, z_indices)  # type: ignore[arg-type]
-                    patch_feats = ext.extract_25d_slices(
-                        triplets, target_size=args.dino_3d_size, batch_size=16
+                    z_indices = select_informative_z_indices(
+                        cons.fg_union_mask, n_slices=args.num_3d_slices
                     )
+                    raw_for_morph = load_sampled_slices(rec.image_path, z_indices)
+                    preds_for_dino = {k: v[z_indices] for k, v in preds.items()}
+                    slice_h, slice_w = ref_shape[1], ref_shape[2]
                 else:
-                    patch_feats = ext.extract_2d(raw_for_morph, long_side=args.dino_long_side)
+                    z_indices = None
+                    raw_for_morph = load_mid_slice(rec.image_path)
+                    preds_for_dino = preds
+                    slice_h, slice_w = ref_shape[0], ref_shape[1]
 
-                save_dino_cache(write_cache_dir / f"{rec.sample_id}.npz", patch_feats, z_indices=z_indices)
+                patch_feats: Optional[np.ndarray] = None
+                triplets: Optional[np.ndarray] = None
+                if not args.skip_dino:
+                    candidate_caches: List[Path] = []
+                    if read_cache_dir is not None:
+                        candidate_caches.append(read_cache_dir / f"{rec.sample_id}.npz")
+                    candidate_caches.append(write_cache_dir / f"{rec.sample_id}.npz")
 
-            dino_res = score_candidates_from_patch_features(
-                patch_feats=patch_feats,
-                preds_slices=preds_for_dino,
-                is_multiclass=rec.is_multiclass,
-                num_classes=rec.num_classes,
-            )
-            mean_rca_scalar = float(np.mean(dino_res.mean_rca_residual))
+                    for cp in candidate_caches:
+                        if cp.is_file():
+                            cached_feats, cached_z = load_dino_cache(cp)
+                            if z_indices is None or (
+                                cached_z is not None and np.array_equal(cached_z, z_indices)
+                            ):
+                                patch_feats = cached_feats
+                                break
 
-        if args.save_uncertainty_maps:
-            unc_map_dir.mkdir(parents=True, exist_ok=True)
-            payload: Dict[str, np.ndarray] = {
-                "entropy_u8": np.clip(np.round(cons.entropy_map * 255.0), 0, 255).astype(np.uint8),
-                "majority_mask": cons.majority_mask.astype(np.uint8),
-            }
-            if z_indices is not None:
-                payload["z_indices"] = np.asarray(z_indices, dtype=np.int32)
-            if dino_res is not None:
-                payload["dino_rca_u8"] = np.clip(
-                    np.round(dino_res.mean_rca_residual * 255.0), 0, 255
-                ).astype(np.uint8)
-            np.savez_compressed(unc_map_dir / f"{rec.sample_id}_uncertainty.npz", **payload)
+                    if patch_feats is None:
+                        if is_3d:
+                            triplets = load_25d_slice_triplets(rec.image_path, z_indices)  # type: ignore[arg-type]
+                        uncached_indices.append(local_i)
 
-        gt_scores = (
-            compute_gt_scores(preds, gt, is_multiclass=rec.is_multiclass, num_classes=rec.num_classes)
-            if gt is not None
-            else {}
-        )
-
-        for cand in preds.keys():
-            row: Dict[str, Any] = {
-                "dataset": dataset_name,
-                "sample_id": rec.sample_id,
-                "batch_id": rec.batch_id or "",
-                "candidate": cand,
-                "gt_slot": rec.gt_slot or "",
-                "source": rec.slot_sources.get(cand, "") if rec.slot_sources else "",
-                "gt_dice": gt_scores.get(cand, float("nan")),
-                "mean_fg_entropy": cons.sample_metrics["mean_fg_entropy"],
-                "disagreement_score": cons.sample_metrics["disagreement_score"],
-                "fg_volume_cv": cons.sample_metrics["fg_volume_cv"],
-                "mean_rca_residual_score": mean_rca_scalar,
-            }
-            for method_name, scores in cons.method_scores.items():
-                row[method_name] = scores[cand]
-            for feat_name, feat_val in morph_feats[cand].items():
-                row[feat_name] = feat_val
-            if dino_res is not None:
-                for feat_name, feat_val in dino_res.candidate_scores[cand].items():
-                    row[feat_name] = feat_val
-            rows.append(row)
-
-        if gt is not None:
-            if is_3d:
-                assert z_indices is not None
-                ent_eval = cons.entropy_map[z_indices]
-                err_eval = cons.majority_mask[z_indices] != gt[z_indices]
-                roi_eval = cons.fg_union_mask[z_indices] | (gt[z_indices] > 0)
-                full_ent = compute_spatial_error_metrics(
-                    cons.entropy_map,
-                    cons.majority_mask != gt,
-                    roi_mask=cons.fg_union_mask | (gt > 0),
-                )
-            else:
-                ent_eval = cons.entropy_map[None, ...]
-                err_eval = (cons.majority_mask != gt)[None, ...]
-                roi_eval = (cons.fg_union_mask | (gt > 0))[None, ...]
-                full_ent = compute_spatial_error_metrics(
-                    cons.entropy_map,
-                    cons.majority_mask != gt,
-                    roi_mask=cons.fg_union_mask | (gt > 0),
-                )
-
-            ent_m = compute_spatial_error_metrics(ent_eval, err_eval, roi_mask=roi_eval)
-            sp_row: Dict[str, float] = {
-                "full_entropy_auroc": full_ent["auroc"],
-                "full_entropy_ap": full_ent["ap"],
-                "slice_entropy_auroc": ent_m["auroc"],
-                "slice_entropy_ap": ent_m["ap"],
-            }
-            if dino_res is not None:
-                rca_up = _upsample_patch_map(dino_res.mean_rca_residual, slice_h, slice_w)
-                rca_m = compute_spatial_error_metrics(rca_up, err_eval, roi_mask=roi_eval)
-                fused_map = (0.8 * ent_eval + 0.2 * rca_up).astype(np.float32)
-                fused_m = compute_spatial_error_metrics(fused_map, err_eval, roi_mask=roi_eval)
-                sp_row.update(
+                chunk_items.append(
                     {
-                        "slice_dino_rca_auroc": rca_m["auroc"],
-                        "slice_dino_rca_ap": rca_m["ap"],
-                        "slice_fused_08_02_auroc": fused_m["auroc"],
-                        "slice_fused_08_02_ap": fused_m["ap"],
+                        "rec": rec,
+                        "t0": item_t0,
+                        "preds": preds,
+                        "gt": gt,
+                        "cons": cons,
+                        "is_3d": is_3d,
+                        "z_indices": z_indices,
+                        "raw_for_morph": raw_for_morph,
+                        "preds_for_dino": preds_for_dino,
+                        "slice_h": slice_h,
+                        "slice_w": slice_w,
+                        "patch_feats": patch_feats,
+                        "triplets": triplets,
                     }
                 )
-            spatial_records.append(sp_row)
 
-        if dataset_name in ("cryoet", "sct") or idx % 25 == 0 or idx == len(records):
-            print(
-                f"  [{dataset_name}] {idx}/{len(records)} ({rec.sample_id}) "
-                f"in {time.perf_counter() - sample_t0:.2f}s"
-            )
+            # Stage B: Batched GPU DINOv2 extraction across all uncached items in chunk.
+            if uncached_indices:
+                ext = _ensure_extractor(extractor_holder, args)
+                first_is_3d = chunk_items[uncached_indices[0]]["is_3d"]
+                if first_is_3d:
+                    vol_triplets = [chunk_items[i]["triplets"] for i in uncached_indices]
+                    feats_list = ext.extract_25d_volumes(
+                        vol_triplets, target_size=args.dino_3d_size, batch_size=args.dino_batch_size
+                    )
+                else:
+                    imgs_2d = [chunk_items[i]["raw_for_morph"] for i in uncached_indices]
+                    feats_list = ext.extract_2d_batch(
+                        imgs_2d, long_side=args.dino_long_side, batch_size=args.dino_batch_size
+                    )
 
-        del preds, gt, cons, raw_for_morph, preds_for_dino
-        gc.collect()
+                for i_pos, pf in zip(uncached_indices, feats_list):
+                    it = chunk_items[i_pos]
+                    it["patch_feats"] = pf
+                    it["triplets"] = None
+                    rec_u = it["rec"]
+                    write_futures.append(
+                        io_pool.submit(
+                            save_dino_cache,
+                            write_cache_dir / f"{rec_u.sample_id}.npz",
+                            pf,
+                            it["z_indices"],
+                            args.compress_level,
+                        )
+                    )
+
+            # Stage C: GPU DINO RCA + GPU/threaded morphology + async uncertainty map writes.
+            for local_i, it in enumerate(chunk_items):
+                global_idx = chunk_start + local_i + 1
+                rec = it["rec"]
+                preds = it["preds"]
+                gt = it["gt"]
+                cons = it["cons"]
+                is_3d = it["is_3d"]
+                z_indices = it["z_indices"]
+                raw_for_morph = it["raw_for_morph"]
+                preds_for_dino = it["preds_for_dino"]
+                slice_h = it["slice_h"]
+                slice_w = it["slice_w"]
+                patch_feats = it["patch_feats"]
+
+                morph_feats = compute_image_morph_features(
+                    raw_slices=raw_for_morph,
+                    preds_dict=preds,
+                    is_multiclass=rec.is_multiclass,
+                    num_classes=rec.num_classes,
+                    z_indices=z_indices,
+                    fg_union_mask=cons.fg_union_mask,
+                    device=args.device,
+                    num_workers=args.num_workers,
+                )
+
+                dino_res = None
+                mean_rca_scalar = float("nan")
+                if patch_feats is not None:
+                    dino_res = score_candidates_from_patch_features(
+                        patch_feats=patch_feats,
+                        preds_slices=preds_for_dino,
+                        is_multiclass=rec.is_multiclass,
+                        num_classes=rec.num_classes,
+                        device=args.device,
+                    )
+                    mean_rca_scalar = float(np.mean(dino_res.mean_rca_residual))
+
+                if args.save_uncertainty_maps:
+                    payload: Dict[str, np.ndarray] = {
+                        "entropy_u8": np.clip(np.round(cons.entropy_map * 255.0), 0, 255).astype(
+                            np.uint8
+                        ),
+                        "majority_mask": cons.majority_mask.astype(np.uint8),
+                    }
+                    if z_indices is not None:
+                        payload["z_indices"] = np.asarray(z_indices, dtype=np.int32)
+                    if dino_res is not None:
+                        payload["dino_rca_u8"] = np.clip(
+                            np.round(dino_res.mean_rca_residual * 255.0), 0, 255
+                        ).astype(np.uint8)
+                    write_futures.append(
+                        io_pool.submit(
+                            save_npz_fast,
+                            unc_map_dir / f"{rec.sample_id}_uncertainty.npz",
+                            payload,
+                            args.compress_level,
+                        )
+                    )
+
+                gt_scores = (
+                    compute_gt_scores(
+                        preds, gt, is_multiclass=rec.is_multiclass, num_classes=rec.num_classes
+                    )
+                    if gt is not None
+                    else {}
+                )
+
+                for cand in preds.keys():
+                    row: Dict[str, Any] = {
+                        "dataset": dataset_name,
+                        "sample_id": rec.sample_id,
+                        "batch_id": rec.batch_id or "",
+                        "candidate": cand,
+                        "gt_slot": rec.gt_slot or "",
+                        "source": rec.slot_sources.get(cand, "") if rec.slot_sources else "",
+                        "gt_dice": gt_scores.get(cand, float("nan")),
+                        "mean_fg_entropy": cons.sample_metrics["mean_fg_entropy"],
+                        "disagreement_score": cons.sample_metrics["disagreement_score"],
+                        "fg_volume_cv": cons.sample_metrics["fg_volume_cv"],
+                        "mean_rca_residual_score": mean_rca_scalar,
+                    }
+                    for method_name, scores in cons.method_scores.items():
+                        row[method_name] = scores[cand]
+                    for feat_name, feat_val in morph_feats[cand].items():
+                        row[feat_name] = feat_val
+                    if dino_res is not None:
+                        for feat_name, feat_val in dino_res.candidate_scores[cand].items():
+                            row[feat_name] = feat_val
+                    rows.append(row)
+
+                if gt is not None:
+                    if is_3d:
+                        assert z_indices is not None
+                        ent_eval = cons.entropy_map[z_indices]
+                        err_eval = cons.majority_mask[z_indices] != gt[z_indices]
+                        roi_eval = cons.fg_union_mask[z_indices] | (gt[z_indices] > 0)
+                        full_ent = compute_spatial_error_metrics(
+                            cons.entropy_map,
+                            cons.majority_mask != gt,
+                            roi_mask=cons.fg_union_mask | (gt > 0),
+                        )
+                    else:
+                        ent_eval = cons.entropy_map[None, ...]
+                        err_eval = (cons.majority_mask != gt)[None, ...]
+                        roi_eval = (cons.fg_union_mask | (gt > 0))[None, ...]
+                        full_ent = compute_spatial_error_metrics(
+                            cons.entropy_map,
+                            cons.majority_mask != gt,
+                            roi_mask=cons.fg_union_mask | (gt > 0),
+                        )
+
+                    ent_m = compute_spatial_error_metrics(ent_eval, err_eval, roi_mask=roi_eval)
+                    sp_row: Dict[str, float] = {
+                        "full_entropy_auroc": full_ent["auroc"],
+                        "full_entropy_ap": full_ent["ap"],
+                        "slice_entropy_auroc": ent_m["auroc"],
+                        "slice_entropy_ap": ent_m["ap"],
+                    }
+                    if dino_res is not None:
+                        rca_up = _upsample_patch_map(dino_res.mean_rca_residual, slice_h, slice_w)
+                        rca_m = compute_spatial_error_metrics(rca_up, err_eval, roi_mask=roi_eval)
+                        fused_map = (0.8 * ent_eval + 0.2 * rca_up).astype(np.float32)
+                        fused_m = compute_spatial_error_metrics(
+                            fused_map, err_eval, roi_mask=roi_eval
+                        )
+                        sp_row.update(
+                            {
+                                "slice_dino_rca_auroc": rca_m["auroc"],
+                                "slice_dino_rca_ap": rca_m["ap"],
+                                "slice_fused_08_02_auroc": fused_m["auroc"],
+                                "slice_fused_08_02_ap": fused_m["ap"],
+                            }
+                        )
+                    spatial_records.append(sp_row)
+
+                if dataset_name in ("cryoet", "sct") or global_idx % 25 == 0 or global_idx == len(records):
+                    print(
+                        f"  [{dataset_name}] {global_idx}/{len(records)} ({rec.sample_id}) "
+                        f"in {time.perf_counter() - it['t0']:.2f}s"
+                    )
+
+                # Release heavy arrays promptly.
+                it.clear()
+
+            for fut in write_futures:
+                fut.result()
+            chunk_items.clear()
+            gc.collect()
 
     all_feature_cols = [col for cols in FEATURE_FAMILIES.values() for col in cols]
     df_raw = pd.DataFrame(rows)
@@ -533,6 +704,21 @@ def main() -> None:
     parser.add_argument("--dino-local-weights", type=Path, default=None)
     parser.add_argument("--dino-long-side", type=int, default=770)
     parser.add_argument("--dino-3d-size", type=int, default=518)
+    parser.add_argument("--dino-batch-size", type=int, default=128)
+    parser.add_argument(
+        "--sample-chunk-size",
+        type=int,
+        default=0,
+        help="Samples per GPU batch chunk (0 = auto: 8 CryoET, 4 sCT, 32 CryoFIB).",
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=min(8, os.cpu_count() or 4),
+        help="CPU threads for parallel TIFF loading and morphology.",
+    )
+    parser.add_argument("--compress-level", type=int, default=1, choices=[0, 1, 6])
+    parser.add_argument("--resume", action="store_true", help="Skip datasets with completed CSVs.")
     parser.add_argument("--num-3d-slices", type=int, default=16)
     parser.add_argument("--skip-dino", action="store_true")
     parser.add_argument("--save-uncertainty-maps", action=argparse.BooleanOptionalAction, default=True)
