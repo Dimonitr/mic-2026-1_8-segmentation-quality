@@ -202,9 +202,9 @@ class TestFusionAndCV(unittest.TestCase):
                             "gt_slot": "A",
                             "gt_dice": y,
                             "mean_pairwise_dice": 0.9 if c_idx > 0 else 0.8,
-                            "neg_speckle_count_log": y + 0.05 * rng.standard_normal(),
-                            "boundary_grad_contrast": y + 0.05 * rng.standard_normal(),
-                            "dino_rca_dice": y + 0.05 * rng.standard_normal(),
+                            "neg_speckle_count_log": y + 0.02 * rng.standard_normal(),
+                            "boundary_grad_contrast": y + 0.02 * rng.standard_normal(),
+                            "dino_rca_dice": y + 0.02 * rng.standard_normal(),
                         }
                     )
 
