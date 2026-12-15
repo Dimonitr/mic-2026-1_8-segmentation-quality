@@ -320,3 +320,96 @@ def evaluate_scoring_columns(
         results[col] = summary
 
     return results
+
+
+def _zscore_series(series: pd.Series) -> np.ndarray:
+    vals = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64)
+    valid = ~np.isnan(vals)
+    out = np.zeros(len(vals), dtype=np.float64)
+    if int(np.count_nonzero(valid)) < 2:
+        return out
+    v = vals[valid]
+    sd = float(np.std(v))
+    if sd < 1e-10:
+        return out
+    out[valid] = (v - float(np.mean(v))) / sd
+    return out
+
+
+def build_review_queue(
+    df_std: pd.DataFrame,
+    score_col: str = "zs_balanced_all",
+    residual_col: str = "mean_rca_residual_score",
+) -> pd.DataFrame:
+    """Build an unsupervised expert-review prioritization queue sorted highest priority first.
+
+    Strictly never uses ground truth to compute `review_priority_score` or `priority_rank`.
+    """
+    if df_std.empty:
+        return pd.DataFrame()
+
+    use_score_col = score_col
+    if use_score_col not in df_std.columns or df_std[use_score_col].isna().all():
+        for fallback in ("final_score", "zs_balanced_all", "zs_no_dino", "mean_pairwise_dice"):
+            if fallback in df_std.columns and not df_std[fallback].isna().all():
+                use_score_col = fallback
+                break
+
+    group_cols = ["dataset", "sample_id"] if "dataset" in df_std.columns else ["sample_id"]
+    rows: List[Dict[str, Any]] = []
+    for _, grp in df_std.groupby(group_cols, sort=False):
+        ordered = grp.sort_values(use_score_col, ascending=False, kind="mergesort")
+        top1_row = ordered.iloc[0]
+        top1_score = float(top1_row[use_score_col])
+        second_score = float(ordered.iloc[1][use_score_col]) if len(ordered) > 1 else top1_score
+        top1_margin = top1_score - second_score
+
+        has_gt = "gt_dice" in grp.columns and not grp["gt_dice"].isna().all()
+        sel_gt = float(top1_row["gt_dice"]) if has_gt else float("nan")
+        oracle_gt = float(grp["gt_dice"].max()) if has_gt else float("nan")
+
+        row: Dict[str, Any] = {
+            "dataset": str(top1_row["dataset"]) if "dataset" in grp.columns else "",
+            "sample_id": str(top1_row["sample_id"]),
+            "batch_id": str(top1_row["batch_id"]) if "batch_id" in grp.columns else "",
+            "num_candidates": int(len(grp)),
+            "top1_candidate": str(top1_row["candidate"]),
+            "top1_score": top1_score,
+            "top1_margin": top1_margin,
+            "disagreement_score": float(top1_row.get("disagreement_score", 0.0)),
+            "mean_fg_entropy": float(top1_row.get("mean_fg_entropy", 0.0)),
+            "fg_volume_cv": float(top1_row.get("fg_volume_cv", 0.0)),
+            "has_gt": bool(has_gt),
+            "selected_gt_dice": sel_gt,
+            "oracle_gt_dice": oracle_gt,
+        }
+        if residual_col in grp.columns:
+            row[residual_col] = float(top1_row[residual_col])
+        rows.append(row)
+
+    q_df = pd.DataFrame(rows)
+    z_dis = _zscore_series(q_df["disagreement_score"])
+    z_ent = _zscore_series(q_df["mean_fg_entropy"])
+    if residual_col in q_df.columns and not q_df[residual_col].isna().all():
+        z_res = _zscore_series(q_df[residual_col])
+        q_df["review_priority_score"] = 0.60 * z_dis + 0.25 * z_ent + 0.15 * z_res
+    else:
+        q_df["review_priority_score"] = 0.70 * z_dis + 0.30 * z_ent
+
+    q_df = q_df.sort_values(
+        ["review_priority_score", "disagreement_score", "mean_fg_entropy"],
+        ascending=[False, False, False],
+        kind="mergesort",
+    ).reset_index(drop=True)
+
+    n = len(q_df)
+    ranks = np.arange(1, n + 1, dtype=int)
+    high_cut = max(1, int(np.ceil(0.20 * n)))
+    med_cut = max(high_cut, int(np.ceil(0.50 * n)))
+    tiers = [
+        "HIGH" if r <= high_cut else ("MEDIUM" if r <= med_cut else "LOW")
+        for r in ranks
+    ]
+    q_df.insert(0, "priority_rank", ranks)
+    q_df.insert(1, "priority_tier", tiers)
+    return q_df

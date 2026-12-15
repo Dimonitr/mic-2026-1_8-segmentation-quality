@@ -27,7 +27,7 @@ mkdir -p out
 
 set +u
 module load any/python/3.8.3-conda
-conda activate hackathon
+conda activate mic_1_8
 set -u
 
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-4}"

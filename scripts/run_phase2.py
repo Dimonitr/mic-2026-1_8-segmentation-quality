@@ -211,6 +211,9 @@ def _extract_dataset_features(
     spatial_records: List[Dict[str, float]] = []
     viz_saved = False
     cache_dir = args.output_dir / "dino_cache" / dataset_name
+    ext_cache_dir = (
+        args.dino_cache_dir / dataset_name if getattr(args, "dino_cache_dir", None) is not None else None
+    )
 
     for idx, rec in enumerate(records, start=1):
         sample_t0 = time.perf_counter()
@@ -247,10 +250,19 @@ def _extract_dataset_features(
             cache_path = cache_dir / f"{rec.sample_id}.npz"
             patch_feats: Optional[np.ndarray] = None
 
-            if args.use_dino_cache and cache_path.is_file():
-                cached_feats, cached_z = load_dino_cache(cache_path)
-                if z_indices is None or (cached_z is not None and np.array_equal(cached_z, z_indices)):
-                    patch_feats = cached_feats
+            if args.use_dino_cache:
+                candidate_caches = []
+                if ext_cache_dir is not None:
+                    candidate_caches.append(ext_cache_dir / f"{rec.sample_id}.npz")
+                candidate_caches.append(cache_path)
+                for cp in candidate_caches:
+                    if cp.is_file():
+                        cached_feats, cached_z = load_dino_cache(cp)
+                        if z_indices is None or (
+                            cached_z is not None and np.array_equal(cached_z, z_indices)
+                        ):
+                            patch_feats = cached_feats
+                            break
 
             if patch_feats is None:
                 if extractor_holder["extractor"] is None:
@@ -421,6 +433,12 @@ def main() -> None:
     parser.add_argument("--num-3d-slices", type=int, default=16)
     parser.add_argument("--skip-dino", action="store_true")
     parser.add_argument("--use-dino-cache", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--dino-cache-dir",
+        type=Path,
+        default=None,
+        help="Optional existing DINO cache root to read before extracting (e.g. outputs/phase2/dino_cache).",
+    )
     parser.add_argument("--norm-mode", default="zscore", choices=["zscore", "rank"])
     parser.add_argument("--save-plots", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
