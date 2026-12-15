@@ -7,3 +7,6 @@ pandas
 matplotlib
 pillow
 PyYAML
+# Phase 2 GPU DINOv2 extraction (install/available on GPU cluster):
+# torch
+# timm
