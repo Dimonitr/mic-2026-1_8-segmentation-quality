@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.ipynb_checkpoints/
+outputs/
+*.tif
+*.tiff
+*.zip
+.DS_Store
+.venv/
+.pytest_cache/
