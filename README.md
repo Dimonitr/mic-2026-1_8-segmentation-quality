@@ -10,7 +10,7 @@ Unsupervised quality assessment, ranking, spatial error mapping, and expert-revi
 
 Uses the `hackathon` Conda environment:
 ```powershell
-C:\Users\dimon\miniconda3\envs\hackathon\python.exe scripts/run_phase1.py
+conda run --no-capture-output -n hackathon python scripts/run_phase1.py
 ```
 
 ## Branching Policy
