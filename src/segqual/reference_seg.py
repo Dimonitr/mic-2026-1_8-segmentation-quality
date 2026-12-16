@@ -138,15 +138,36 @@ def build_train_transforms(cfg: RefConfig):
     if cfg.rot90_axes is not None:
         aug.append(T.RandRotate90d(keys=keys, prob=0.5, spatial_axes=cfg.rot90_axes))
     aug += [
-        T.RandScaleIntensityd(keys="image", factors=0.15, prob=0.5),
-        T.RandShiftIntensityd(keys="image", offsets=0.1, prob=0.5),
-        T.RandAdjustContrastd(keys="image", gamma=(0.7, 1.5), prob=0.3),
-        T.RandGaussianNoised(keys="image", std=0.05, prob=0.3),
-        T.RandGaussianSmoothd(keys="image", prob=0.2),
         T.DeleteItemsd(keys=["label_fg_indices", "label_bg_indices", "label_cls_indices"]),  # missing keys are ignored
         T.EnsureTyped(keys=keys, track_meta=False),
     ]
     return T.Compose(crop + aug)
+
+
+def build_gpu_intensity_transforms():
+    """Per-sample intensity augmentation (MONAI array transforms), applied to CUDA tensors in the
+    training loop so CPU workers only do cheap crops/flips (CPU is the bottleneck with many folds
+    sharing one GPU)."""
+    from monai import transforms as T
+
+    return T.Compose([
+        T.RandScaleIntensity(factors=0.15, prob=0.5),
+        T.RandShiftIntensity(offsets=0.1, prob=0.5),
+        T.RandAdjustContrast(gamma=(0.7, 1.5), prob=0.3),
+        T.RandGaussianSmooth(prob=0.2),
+    ])
+
+
+def apply_per_sample(transform, batch, noise_std: float = 0.05, noise_prob: float = 0.3):
+    """Apply a per-sample (C, ...) transform to each element of a (B, C, ...) tensor, then add
+    batched Gaussian noise on-device. (MONAI's RandGaussianNoise samples float64 noise with NumPy on
+    the CPU, which would stall the training process; this is the same x + U(0, std) * N(0, 1).)"""
+    import torch
+
+    out = torch.stack([torch.as_tensor(transform(x)) for x in batch])
+    b = out.shape[0]
+    sigma = torch.rand(b, device=out.device) * noise_std * (torch.rand(b, device=out.device) < noise_prob)
+    return out + torch.randn_like(out) * sigma.view(b, *([1] * (out.ndim - 1)))
 
 
 # --------------------------------------------------------------------------------------

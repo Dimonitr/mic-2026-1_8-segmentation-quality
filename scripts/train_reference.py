@@ -29,6 +29,8 @@ from segqual.metrics import dice_binary, multiclass_dice  # noqa: E402
 from segqual.reference_seg import (  # noqa: E402
     CONFIGS,
     amp_dtype,
+    apply_per_sample,
+    build_gpu_intensity_transforms,
     build_model,
     build_train_transforms,
     load_image_normalized,
@@ -68,13 +70,14 @@ def train_fold(args, cfg, fold_idx, fold, device):
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=cfg.lr, total_steps=steps, pct_start=0.05)
     loss_fn = DiceCELoss(to_onehot_y=True, softmax=True)
+    gpu_aug = build_gpu_intensity_transforms()
     dtype = amp_dtype(device)
     scaler = torch.amp.GradScaler("cuda", enabled=(dtype == torch.float16))
 
     model.train()
     t0, running = time.time(), 0.0
     for step, batch in enumerate(loader, start=1):
-        x = batch["image"].to(device, non_blocking=True)
+        x = apply_per_sample(gpu_aug, batch["image"].to(device, non_blocking=True))
         y = batch["label"].to(device, non_blocking=True).long()
         with torch.autocast(device_type=device.type, dtype=dtype, enabled=device.type == "cuda"):
             logits = model(x)
@@ -123,7 +126,7 @@ def main():
     ap.add_argument("--crops-per-item", type=int, default=0, help="override random crops per sampled image/volume")
     ap.add_argument("--items-per-batch", type=int, default=0, help="override images/volumes per batch")
     ap.add_argument("--lr", type=float, default=0.0, help="override peak learning rate")
-    ap.add_argument("--num-workers", type=int, default=4)
+    ap.add_argument("--num-workers", type=int, default=1, help="CPU loader workers (crops/flips only)")
     ap.add_argument("--log-every", type=int, default=100)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--overwrite", action="store_true")

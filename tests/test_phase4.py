@@ -153,6 +153,17 @@ class TestTransformsAndModels(unittest.TestCase):
         self.assertEqual(len(out2), 3)
         self.assertEqual(tuple(out2[0]["label"].shape), (1, 32, 32))
 
+    def test_gpu_intensity_aug_on_batch(self):
+        import torch
+
+        from segqual.reference_seg import apply_per_sample, build_gpu_intensity_transforms
+
+        x = torch.rand(3, 1, 8, 16, 16)
+        y = apply_per_sample(build_gpu_intensity_transforms(), x)
+        self.assertEqual(tuple(y.shape), tuple(x.shape))
+        self.assertEqual(y.dtype, torch.float32)
+        self.assertTrue(torch.isfinite(y).all())
+
     def test_predict_prob_shapes(self):
         import torch
 
