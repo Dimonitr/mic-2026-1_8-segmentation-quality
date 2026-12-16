@@ -8,7 +8,7 @@ Sources:
 
 Example:
     python scripts/export_submission.py --source phase3 --out-dir submission/fallback_phase3
-    python scripts/export_submission.py --source phase4 --score-col ref_soft_dice --out-dir submission/phase4
+    python scripts/export_submission.py --source phase4 --table final_scores --score-col final_score --out-dir submission/phase4_final
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ def main():
     ap.add_argument("--datasets", nargs="+", default=["cryoet", "sct", "cryofib"])
     ap.add_argument("--source", choices=["phase4", "phase3"], default="phase4")
     ap.add_argument("--score-col", default="ref_soft_dice")
+    ap.add_argument("--table", default="ref_scores", help="phase4 table: <dataset>_<table>.csv (e.g. final_scores)")
     ap.add_argument("--scores-dir", default=None, help="default: outputs/<source>")
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
     ap.add_argument("--out-dir", required=True)
@@ -48,7 +49,7 @@ def main():
             df["zs_single_mask"] = df[["fam_image", "fam_morph", "fam_dino"]].mean(axis=1, skipna=True)
             score_col = "zs_single_mask"
         else:
-            df = pd.read_csv(scores_dir / f"{ds}_ref_scores.csv", dtype={"candidate": str})
+            df = pd.read_csv(scores_dir / f"{ds}_{args.table}.csv", dtype={"candidate": str})
             score_col = args.score_col
         df["file"] = [names[(s, c)] for s, c in zip(df["sample_id"], df["candidate"])]
         got = set(zip(df["sample_id"], df["candidate"]))

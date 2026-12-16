@@ -227,3 +227,41 @@ class TestCritic(unittest.TestCase):
             m2, cfg2, _ = load_checkpoint(Path(td) / "f.pt", torch.device("cpu"))
             self.assertTrue(cfg2.critic)
             np.testing.assert_allclose(predict_prob([m2], img, cfg2, torch.device("cpu"), tta=False, cond_mask=mask), p, atol=1e-5)
+
+
+class TestFinalRanker(unittest.TestCase):
+    def _toy(self, n_samples=12, k=4, seed=0):
+        rng = np.random.default_rng(seed)
+        rows = []
+        for s in range(n_samples):
+            for c in range(k):
+                q = rng.random()
+                rows.append({"dataset": "toy", "sample_id": f"S{s}", "batch_id": f"b{s % 3}", "candidate": f"c{c}",
+                             "gt_dice": q, "good": q + rng.normal(0, 0.05) + 5 * (s % 2),  # per-sample offset
+                             "noise": rng.normal(), "source": "proofread" if c == 0 else "model"})
+        return pd.DataFrame(rows)
+
+    def test_global_pairwise_learns_signal_and_is_single_mask(self):
+        from segqual.final_ranker import FinalSpec, fit, out_of_fold, predict
+
+        df = self._toy()
+        spec = FinalSpec(kind="pairwise", features=["good", "noise"], standardize="global", group_col="batch_id")
+        model = fit(df, spec)
+        self.assertGreater(model["weights"]["good"], abs(model["weights"]["noise"]))
+        # Global standardization: a candidate's score does not change when other candidates are dropped.
+        full = predict(df, model)
+        sub = predict(df.iloc[::2], model)
+        np.testing.assert_allclose(full.iloc[::2].to_numpy(), sub.to_numpy())
+        oof = out_of_fold(df, spec)
+        self.assertFalse(oof.isna().any())
+
+    def test_column_and_within_spec(self):
+        from segqual.final_ranker import FinalSpec, fit, out_of_fold, predict
+
+        df = self._toy()
+        col = FinalSpec(kind="column", column="good")
+        np.testing.assert_allclose(predict(df, fit(df, col)), df["good"])
+        within = FinalSpec(kind="pairwise", features=["good", "noise"], standardize="within",
+                           target="is_proofread", group_col="batch_id")
+        oof = out_of_fold(df, within)
+        self.assertEqual(int(oof.notna().sum()), len(df))
