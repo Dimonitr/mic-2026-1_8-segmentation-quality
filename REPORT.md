@@ -125,11 +125,12 @@ r = 0.83, 0.92 and 0.61), which is what the review queue in Section 3.3 builds o
 ### 3.2 Where a candidate is wrong
 
 For a candidate mask *m* and critic output *q*, the error probability is |*m* − *q*| (binary) or
-1 − *q*[label(*m*)] (multi-class); no GT is involved. Against the true errors of the GT samples
-whose maps we saved (2 Cryo-ET tomograms × 8 candidates, 1 sCT volume × 10, 2 Cryo-FIB images × 3
-model masks), the maps reach mean **AUROC 0.97 / AP 0.87 on Cryo-ET, 0.97 / 0.87 on sCT and
-0.93 / 0.57 on Cryo-FIB** (3D evaluated on every 4th slice, inside a GT-free region around the
-candidate's and critic's foreground).
+1 − *q*[label(*m*)] (multi-class); no GT is involved. Against the true errors of **every GT
+candidate** (out-of-fold critics; 40 Cryo-ET, 20 sCT and 507 Cryo-FIB ML masks), the maps reach
+mean **AUROC 0.98 / AP 0.87 on Cryo-ET, 0.97 / 0.87 on sCT and 0.99 / 0.51 on Cryo-FIB**. 3D is
+evaluated on every 4th slice, inside a GT-free region around the candidate's and critic's
+foreground. Cryo-FIB is evaluated on the whole image, where only 0.5% of pixels are wrong, so its
+AUROC is flattered by easy background and AP is the more telling number.
 
 ![Cryo-ET error maps](report_figures/fig3_cryoet_error_maps.png)
 
@@ -184,7 +185,17 @@ individual vesicles.
   samples' candidates. The organisers say the unlabelled candidates were made the same way, but a
   very different failure mode may be underrated.
 - **Cryo-FIB scores are relative within an image** (Section 2.3).
-- **Error-map numbers come from a handful of saved samples** (Section 3.2), not every GT sample.
+- **Augmentation consistency does not add a reliable trust signal.** Following Sayed et al.
+  (Tomography 2024), we reran both networks on 6 perturbed copies of each GT sample (in-plane
+  rotation of 5–30°, gamma, noise and blur outside the training range) and compared the outputs.
+  On Cryo-ET, the reference network's self-agreement tracks its real accuracy (Spearman 1.0 over
+  the 5 GT tomograms; agreement 0.67–0.83 vs true Dice 0.71–0.86). It is therefore a GT-free
+  indicator of how good the reference is, but 5 tomograms are too few to rely on it. On the 169
+  Cryo-FIB images it barely relates to reference accuracy (Spearman 0.06). It also does not predict
+  the critic's estimation error on any dataset: the critic stays accurate (mean absolute error
+  0.013–0.018 Dice) even on the tomogram where the reference is weakest. Neither the critic's
+  spread over perturbations nor the perturbation-averaged critic improves ranking or the review
+  queue, so neither is used. Details: `submission/stability_eval.md`.
 
 ## 5. Reproducing
 

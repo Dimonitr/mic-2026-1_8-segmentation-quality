@@ -1,0 +1,5 @@
+nohup: ignoring input
+sct: 2 samples, K=6
+[1/2] WL011 (oof) ref_aug_dice 0.976 ref_true 0.925 | 58.7s
+[2/2] WL019 (oof) ref_aug_dice 0.969 ref_true 0.943 | 40.6s
+Wrote /gpfs/helios/projects/PerkinElmer/brightfield-to-fluorescence-translation/bf-to-fl-translation-pe/MIC_2026/mic-2026-1_8-segmentation-quality/outputs/phase4/stability/sct_stability*.csv in 99s

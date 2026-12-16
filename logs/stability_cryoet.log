@@ -1,0 +1,8 @@
+nohup: ignoring input
+cryoet: 5 samples, K=6
+[1/5] CryoET008 (oof) ref_aug_dice 0.670 ref_true 0.713 | 15.4s
+[2/5] CryoET020 (oof) ref_aug_dice 0.828 ref_true 0.858 | 13.6s
+[3/5] CryoET024 (oof) ref_aug_dice 0.769 ref_true 0.810 | 13.8s
+[4/5] CryoET030 (oof) ref_aug_dice 0.794 ref_true 0.826 | 12.3s
+[5/5] CryoET042 (oof) ref_aug_dice 0.767 ref_true 0.766 | 12.4s
+Wrote /gpfs/helios/projects/PerkinElmer/brightfield-to-fluorescence-translation/bf-to-fl-translation-pe/MIC_2026/mic-2026-1_8-segmentation-quality/outputs/phase4/stability/cryoet_stability*.csv in 68s

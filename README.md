@@ -33,6 +33,8 @@ scripts/
   score_candidates.py    score all candidates of a dataset (also: ranking-only mode for new data)
   fit_final_ranker.py    out-of-fold evaluation, final fit, export of the ranking CSVs
   evaluate_review.py     error-map evaluation and review queues
+  assess_stability.py    augmentation-consistency check + error maps on all GT candidates (GPU)
+  evaluate_stability.py  analysis of the above (CPU)
   make_report_figures.py figures in report_figures/
   run_phase4.sbatch      the full pipeline as one sequential SLURM job
 models/final_rankers/    fitted final scorers (JSON)
@@ -114,6 +116,13 @@ the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and on
    ```
 
 `sbatch scripts/run_phase4.sbatch all` runs steps 1–3 sequentially in a single job.
+
+4. **Optional: augmentation-consistency check and error maps on every GT candidate** (GPU, ~5 min):
+
+   ```bash
+   for ds in cryoet sct cryofib; do python -u scripts/assess_stability.py --dataset $ds > out/stability_$ds.log 2>&1 & done; wait
+   python scripts/evaluate_stability.py
+   ```
 
 ## Tests
 
