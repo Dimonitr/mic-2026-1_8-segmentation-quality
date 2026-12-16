@@ -1,98 +1,187 @@
 # Challenge 1.8 — Segmentation Quality Assessment Without Ground Truth
 
-## 1. Introduction & Approach Overview
+## 1. Problem and design principles
 
-**Problem.** Automated segmentation across 2D/3D microscopy produces variable masks, yet ground-truth (GT) annotations are scarce (`5/47` Cryo-ET volumes, `2/20` synchrotron-CT volumes) or held out (`169` Cryo-FIB images with `3` ML models + `1` shuffled `proofread` mask). Our goal is to **rank candidate masks**, **localize spatial errors**, and **prioritize samples for expert review** without accessing GT at inference time.
+Three datasets each come with several candidate segmentations per region of interest (ROI):
+47 Cryo-ET tomograms × 8 binary masks (synaptic vesicles), 20 synchrotron-CT placenta volumes ×
+10 binary masks (tissue), and 169 Cryo-FIB SEM images × 4 five-class masks (three ML models plus
+one human-proofread mask). Ground truth (GT) is given for 5, 2 and 169 ROIs respectively; most of the
+3D GT and a second Cryo-FIB set are held back for judging.
 
-**Core Idea.** Consensus alone fails when ML models share correlated biases and outvote a better model or human mask. We therefore fuse **four complementary, strictly unsupervised signal families** standardized per sample via within-sample z-scores:
+The task is to **rank the candidates of each ROI**, **show where a candidate is likely wrong**, and
+**decide which ROIs an expert should review first**, without GT at inference time.
 
-1. **Consensus (`fam_consensus`):** `mean_pairwise_dice`, `loo_majority_dice`, `staple_soft_dice`, plus voxel/pixel vote entropy (`entropy_map`) and ensemble disagreement (`1 - mean_pairwise_dice`).
-2. **Image-to-Mask Alignment (`fam_image`):** multi-scale Sobel/Gaussian boundary gradient contrast & orientation alignment, plus region intensity and local texture $R^2$ (`region_intensity_r2`, `region_texture_r2`).
-3. **Morphology & Topology (`fam_morph`):** 2D per-class open-close stability, speckle penalties, Cryo-FIB spatial grammar (`topology_valid`, `lamella_largest_cc_frac`), and 3D Z-slice continuity + 6-neighbor surface-to-volume ratio.
-4. **Frozen Foundation Features (`fam_dino`):** GPU-extracted `DINOv2 ViT-B/14-reg` dense patch embeddings (`2D` for Cryo-FIB; `2.5D [z-1, z, z+1]` triplets across `16` foreground slices for 3D) scored via prototype compactness/margin, boundary cosine jump, and **4-fold spatial checkerboard Reverse Classification Accuracy (RCA)** (`dino_rca_dice` + `mean_rca_residual` maps).
+Two rules shaped the method:
 
-**Engineering & Leakage Guard.** Ground truth (`*_gt.*`, `key.csv`) is strictly excluded from all scoring modules (`consensus.py`, `image_morph.py`, `dino_features.py`, `fusion.py`). Exact pattern-histogram compression (`2^K` / `C^K`) and CUDA GPU acceleration (`consensus`, 3D morphology, Cholesky RCA, batched `bfloat16`/FP16 DINOv2) handle `512^3` volumes cleanly.
+1. **No consensus between candidates.** The organisers pointed out that combining candidates to
+   approximate the GT (voting, STAPLE, pairwise agreement) defeats the purpose: in practice one
+   gets a few predictions of unknown quality and needs to choose the best one. So every candidate
+   is judged **from the image and that one mask only**.
+2. **Domain-specific, not generic.** A general image model (we tried DINOv2) works at 14-pixel
+   patches, coarser than a 20–30 px synaptic vesicle. Instead we train small segmentation networks
+   on the GT that *is* provided, which the organisers explicitly allowed.
 
----
+**What the candidates look like.** Profiling the GT volumes showed that most 3D candidates are
+damaged copies of the GT. Many are strict subsets (precision exactly 1.0: eroded masks or masks with
+regions cut out), others strict supersets (recall exactly 1.0: dilated), some have thousands of
+added one-voxel specks, and sCT candidates miss whole square or circular blocks of tissue
+(Figure 6). The errors are mostly *missing or extra regions*, not shifted boundaries.
 
-## 2. Phase 1: Unsupervised Consensus Baselines
+## 2. Method
 
-**Implementation.** Unified discovery/loading ([data_loader.py](src/segqual/data_loader.py)), memory-safe exact pattern compression for binary & multiclass STAPLE / LOO / pairwise Dice ([consensus.py](src/segqual/consensus.py)), and evaluation ([metrics.py](src/segqual/metrics.py)).
+![Method results overview](report_figures/fig1_results.png)
 
-| Dataset (GT Subset) | Best Consensus Method | Spearman $\rho$ | Top-1 Acc | MRR | Selected Dice (Oracle / Random) | Spatial Ent AUROC / AP |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Cryo-ET Vesicles** (`5 × 8`) | `mean_pairwise_dice` | `0.819` | `0.400` | `0.600` | `0.879` (`0.887` / `0.843`) | **`0.978` / `0.776`** |
-| **sCT Placenta** (`2 × 10`) | `mean_pairwise_dice` | `0.756` | `0.000` | `0.417` | `0.891` (`0.924` / `0.870`) | **`0.873` / `0.563`** |
-| **Cryo-FIB Lamella** (`169 × 4`) | `mean_pairwise_dice` / `staple` | `0.552` / `0.495` | `0.272` / `0.337` | `0.554` / `0.584` | `0.986` / `0.971` (`1.000` / `0.960`) | **`0.993` / `0.383`** |
+**Figure 1.** Out-of-fold results on the GT samples. Blue: the final scorer. Orange and aqua: its
+two network components alone. Hatched grey: the consensus baseline we deliberately do *not* use,
+shown only as a reference point.
 
-**Key Finding.** Consensus already solves **spatial error localization** (`0.873–0.993` AUROC) and **Cryo-FIB review prioritization** (`71.38%` of model error captured in the top 20% queue vs `71.67%` oracle). However, correlated ML errors cap candidate ranking (`0%` Top-1 on sCT; `27–34%` Top-1 on Cryo-FIB), and `mean_pairwise_dice` consistently beats EM `staple_soft_dice` in rank correlation because STAPLE's independence assumption over-trusts the correlated majority.
+### 2.1 Reference segmenter
 
----
+One network per dataset predicts the segmentation from the image alone: a 3D MONAI UNet for
+Cryo-ET (64×160×160 patches; flips and rotations only in XY because of the missing wedge) and sCT
+(128³ patches), and a 2D UNet with an ImageNet-pretrained ResNet-34 encoder
+(segmentation-models-pytorch) for Cryo-FIB. A candidate's score is its soft Dice with the
+reference probability map, plus false-positive and false-negative mass.
 
-## 3. Phase 2: Image Alignment, Morphology & GPU DINOv2
+On held-out data the reference reaches Dice 0.93/0.94 on sCT, 0.93 on Cryo-FIB (mean over 7
+batches) and 0.80 on Cryo-ET (0.71–0.86 per tomogram). That is good enough to rank sCT
+candidates, but on Cryo-ET and Cryo-FIB the candidates themselves are *more* accurate than the
+reference (Dice 0.80–0.90 and 0.93–0.97), so it cannot tell them apart reliably.
 
-**Implementation.** Added classical image alignment & 2D/3D morphology ([image_morph.py](src/segqual/image_morph.py)), DINOv2 patch extraction & spatial checkerboard RCA ([dino_features.py](src/segqual/dino_features.py)), and within-sample standardization + zero-shot / 7-fold batch `GroupKFold` fusion ([fusion.py](src/segqual/fusion.py)).
+### 2.2 Critic
 
-| Dataset | Phase 1 Best | Phase 2 Zero-Shot (`zs_balanced_all`) | Phase 2 Best Single / CV | Spatial Error (`Ent` $\rightarrow$ `0.8·Ent + 0.2·RCA`) |
-| :--- | :--- | :--- | :--- | :--- |
-| **Cryo-ET** (`n=5`) | Top-1 `0.400`, $\rho$ `0.819`, MRR `0.600` | Top-1 `0.400`, $\rho$ `0.662`, **MRR `0.700`** | `fam_consensus`: **$\rho$ `0.857`** | AUROC `0.980` $\rightarrow$ `0.974` (AP `0.782` $\rightarrow$ `0.678`) |
-| **sCT** (`n=2`) | Top-1 `0.000`, $\rho$ `0.756`, MRR `0.417` | **Top-1 `1.000`**, $\rho$ `0.476`, **MRR `1.000`**, Gap `0.000` | `dino_rca_dice`: **Top-1 `1.000`, $\rho$ `0.811`** | **AUROC `0.875` $\rightarrow$ `0.905`**, **AP `0.564` $\rightarrow$ `0.654`** |
-| **Cryo-FIB** (`n=169`) | Top-1 `0.337`, $\rho$ `0.552`, MRR `0.584` | **Top-1 `0.420`**, **$\rho$ `0.592`**, **MRR `0.643`** | `cv_allfeat`: **Top-1 `0.479`, $\rho$ `0.626`**; `region_texture_r2`: **Top-1 `0.621`** | AUROC `0.993` $\rightarrow$ `0.993` (AP `0.383` $\rightarrow$ `0.383`) |
+The critic is the same network with a second input: it sees the image **and one candidate mask**
+and predicts the GT. It is trained on the real candidates of the GT samples (one random candidate
+per training crop, plus the GT itself for 3D), so it learns what these particular kinds of damage
+look like next to the image. Judging "is *this* mask wrong *here*" is much easier than segmenting
+from scratch. The candidate's score is its soft Dice with the critic's corrected segmentation, and
+the critic's output gives a per-voxel error probability directly (Section 3.2).
 
-### Quantitative Results & Visual Walkthrough
+### 2.3 Final scorer
 
-![Phase 1 vs Phase 2 Cross-Dataset Benchmark](report_figures/fig1_phase1_vs_phase2_benchmark.png)
+A small linear pairwise ranker combines the network scores with classical single-mask features
+(texture and intensity separation between classes, boundary contrast, morphological stability,
+speckle, fragmentation). 3D features are computed on 32 evenly spaced slices with each candidate's
+own foreground as region of interest.
 
-**Figure 1 (Benchmark Comparison).** Grounding candidate ranking in raw microscopy intensity/texture and DINOv2 semantics breaks correlated-consensus deadlocks: **sCT Top-1 rises from `0%` to `100%`** (`0.000` Dice gap vs `0.033` in Phase 1), **Cryo-FIB Top-1 improves from `27.2%/33.7%` to `42.0%` zero-shot / `47.9%` 7-fold GroupKFold CV** (and `62.1%` with `region_texture_r2`), and **Cryo-ET MRR rises from `0.600` to `0.700`**.
+| Dataset | Final scorer | Features |
+|---|---|---|
+| sCT | critic soft Dice (no fitting: only 2 GT volumes) | 1 |
+| Cryo-ET | pairwise ranker, target = true Dice | 16: critic scores + image/shape features |
+| Cryo-FIB | pairwise ranker, target = "is the proofread mask" | 27: critic + reference per-class scores + image/shape features |
 
-![Cryo-FIB Single-Feature Ablation](report_figures/fig2_cryofib_signal_ablation.png)
+For Cryo-ET and sCT a candidate's score depends only on its own image and mask. For Cryo-FIB the
+features are standardised **within each image** before ranking: texture separation differs by
+~0.001 between candidates of one image but much more between images, and without this step the
+signal is lost. This uses no agreement between masks, but the score is relative to the other
+candidates' own feature values.
 
-**Figure 2 (Cryo-FIB Signal Ablation).** Image-grounded texture explanation (`region_texture_r2`: `62.1%` Top-1, `0.763` MRR) and intensity $R^2$ (`42.6%` Top-1) are the strongest discriminators of the `proofread` mask over ML predictions, followed by morphological open-close stability (`39.1%`). Binary/tie-prone topology features (`topology_valid`, `lamella_largest_cc_frac`) achieve high $\rho$ (`0.43–0.48`) by penalizing broken masks (`#3/#4`) while tying among clean masks.
+### 2.4 Evaluation protocol
 
-![Cryo-FIB Visual Case Study](report_figures/fig3_cryofib_case_study.png)
+Everything reported is **out-of-fold**: every GT sample is scored by networks that never saw it
+(leave-one-volume-out for Cryo-ET and sCT, leave-one-batch-out over the 7 Cryo-FIB milling
+batches), and the final rankers are fit with the same held-out grouping. For the submission the
+rankers are refit on all GT samples, and unlabelled ROIs are scored by the ensemble of all fold
+models.
 
-**Figure 3 (Cryo-FIB Case Study).** On a high-disagreement lamella milling image, Phase 1 consensus (`mean_pairwise_dice`) selects a flawed ML prediction, whereas Phase 2 recovers the exact `proofread` mask (`Dice = 1.000`). The zoomed hotspot confirms that consensus uncertainty concentrates tightly along the true misclassified lamella/GIS boundary (`0.98+` AUROC).
+## 3. Results
 
-![Cryo-ET Synaptic Vesicles Zoom](report_figures/fig4_cryoet_vesicle_zoom.png)
+### 3.1 Candidate ranking
 
-**Figure 4 (Cryo-ET 3D Vesicles, `CryoET024`).** The `3.2×` crop shows why consensus entropy (`AUROC = 0.975, AP = 0.759`) accurately traces uncertain vesicle rims and missed vesicles (FN/FP). Conversely, `14×14`-pixel ViT-B/14 DINOv2 patches (`~27 nm` patch footprint vs `~15 px` vesicle rings) over-smooth small vesicles (`RCA AUROC = 0.449`), confirming DINOv2 should not be blended into Cryo-ET spatial error maps.
+| Dataset (GT ROIs) | Score | Spearman | Top-1 | MRR | Dice of first choice (best / random) |
+|---|---|---:|---:|---:|---|
+| **Cryo-ET** (5) | **Final scorer** | **0.82** | **0.40** | **0.70** | 0.878 (0.887 / 0.843) |
+| | Critic alone | 0.71 | 0.00 | 0.38 | 0.866 |
+| | Reference alone | 0.46 | 0.00 | 0.26 | 0.865 |
+| | *Consensus (reference only)* | *0.82* | *0.40* | *0.60* | *0.879* |
+| **sCT** (2) | **Final scorer = critic** | **0.83** | **1.00** | **1.00** | 0.924 (0.924 / 0.870) |
+| | Reference alone | 0.80 | 0.50 | 0.67 | 0.912 |
+| | *Consensus (reference only)* | *0.76* | *0.00* | *0.42* | *0.891* |
+| **Cryo-FIB** (169) | **Final scorer** | **0.59** | **0.65** | **0.79** | 0.990 (1.000 / 0.960) |
+| | Texture separation feature alone | 0.26 | 0.62 | 0.76 | 0.968 |
+| | Critic alone | 0.37 | 0.16 | 0.49 | 0.982 |
+| | *Consensus (reference only)* | *0.55* | *0.27* | *0.55* | *0.986* |
 
-![Synchrotron-CT DINOv2 Fusion & OOD Alert](report_figures/fig5_sct_dino_fusion_breakthrough.png)
+Spearman: rank correlation between the score and the true Dice within each ROI, averaged over
+ROIs. Top-1: share of ROIs where the best candidate is ranked first (for Cryo-FIB, the proofread
+mask). MRR: mean reciprocal rank of the best candidate.
 
-**Figure 5 (Synchrotron-CT Breakthrough, `WL011` & `WL006`).** On dense placental villi (`WL011`), candidate masks disagree along geometric/block artifacts (`Ent AUROC = 0.854, AP = 0.553`). Adding `0.2 · DINOv2 RCA` suppresses false confidence where models agree wrongly and sharpens error localization to **`AUROC = 0.890, AP = 0.651`** (`0.905 / 0.654` across sCT GT). The calibration curve shows monotonic alignment (`98%` error rate in the `[0.9, 1.0]` bin) plus correlated-error exposure at low entropy. Bottom-right: without any GT, our pipeline automatically flags **`WL006`** (`disagreement = 0.490`, `fg_volume_cv = 1.88`) as Priority `#1` due to a noisy, tissue-free OOD volume.
+- **sCT:** the critic ranks both GT volumes' best candidate first, and orders all ten candidates
+  better than consensus.
+- **Cryo-ET:** the critic alone already orders candidates well (Spearman 0.71) but systematically
+  overrates candidates that have small errors of both kinds at once. The ranker adds
+  morphological stability and speckle features, which fixes this, and matches consensus without
+  using it.
+- **Cryo-FIB:** any network's output looks more like the ML masks than like the human one, so the
+  critic alone underrates the proofread mask. The ranker relies most on texture separation between
+  classes and on the critic's per-class scores, and finds the proofread mask in 65% of images
+  (consensus: 27%).
 
----
+![Critic-estimated vs true Dice](report_figures/fig2_critic_calibration.png)
 
-## 4. Phase 3: Full-Dataset Inference (`236` Samples) & Expert Review Prioritization
+**Figure 2.** The critic's estimated Dice is also a usable absolute quality estimate (Pearson
+r = 0.83, 0.92 and 0.61), which is what the review queue in Section 3.3 builds on.
 
-**Deliverables.** Executed across all **`47` Cryo-ET + `20` sCT + `169` Cryo-FIB** samples ([run_phase3.py](scripts/run_phase3.py), accelerated with GPU consensus, GPU 3D morphology, GPU Cholesky RCA, and batched `bfloat16`/FP16 DINOv2), generating:
-- `<dataset>_final_rankings.csv`: complete `1..K` quality rankings for all `236` samples.
-- `<dataset>_review_queue.csv`: unsupervised `HIGH` (top 20%) / `MEDIUM` (next 30%) / `LOW` (bottom 50%) triage queues.
-- `uncertainty_maps/<dataset>/*_uncertainty.npz`: compressed `[0, 255]` consensus entropy, majority masks, and DINO RCA maps.
-- `visual_inspection/<dataset>/`: colorscale overlays, 3D Z-montages, and calibration curves ([visualize_uncertainty.py](scripts/visualize_uncertainty.py)).
+### 3.2 Where a candidate is wrong
 
-![Phase 3 Expert Review Prioritization](report_figures/fig6_phase3_review_prioritization.png)
+For a candidate mask *m* and critic output *q*, the error probability is |*m* − *q*| (binary) or
+1 − *q*[label(*m*)] (multi-class); no GT is involved. Against the true errors of the GT samples
+whose maps we saved (2 Cryo-ET tomograms × 8 candidates, 1 sCT volume × 10, 2 Cryo-FIB images × 3
+model masks), the maps reach mean **AUROC 0.97 / AP 0.87 on Cryo-ET, 0.97 / 0.87 on sCT and
+0.93 / 0.57 on Cryo-FIB** (3D evaluated on every 4th slice, inside a GT-free region around the
+candidate's and critic's foreground).
 
-**Figure 6 (Review Queues Across All `236` Samples).** On **Cryo-FIB (`n=169`)**, reviewing the top `20%` (`34` images) captures **`70.8%`** of total model error (vs `71.7%` oracle and `20.0%` random). On **sCT (`n=20`)**, the queue immediately isolates **`WL006` (`0.490`)** and **`WL007` (`0.473`)**—over `2×` the disagreement of normal tissue volumes (`0.18–0.22`)—catching catastrophic OOD segmentation failures. On **Cryo-ET (`n=47`)**, volume-level disagreement spans a tight band (`0.247–0.275`), indicating that experts should triage localized **vesicle hotspots** rather than whole tomograms.
+![Cryo-ET error maps](report_figures/fig3_cryoet_error_maps.png)
 
----
+**Figure 3.** Two Cryo-ET candidates with the same true Dice (0.804) and opposite damage. The
+eroded candidate (top) misses vesicle rims; the dilated candidate (bottom) adds a halo and false
+blobs. The critic's error map (middle) matches the true error (right) in both cases, and its Dice
+estimates are 0.804 and 0.792.
 
-## 5. Approach Quality, Shortcomings & Potential Improvements
+![Cryo-FIB case](report_figures/fig4_cryofib_case.png)
 
-### What Works Well
-- **Strict zero-leakage unsupervised design** transfers across `2D` SEM, `3D` cryo-ET, and `3D` synchrotron-CT without retraining.
-- **Complementary failure-mode coverage:** Consensus excels at spatial error maps (`0.87–0.99` AUROC) and OOD/review triage (`70.8%` @ 20%); raw texture/intensity $R^2$ rescues Cryo-FIB `proofread` selection (`62.1%` Top-1); DINOv2 semantic RCA excels on dense tissue (`sCT` `100%` Top-1, `+9.0` AP points).
+**Figure 4.** A Cryo-FIB image where consensus picks an ML mask (Dice 0.855) because the models
+share the same mistake, while our scorer picks the proofread mask. The critic localises the ML
+mask's errors along the bottom and right edge of the lamella and the stray patch at the top right.
 
-### Observed Shortcomings
-1. **Equal-weighted DINO hurts Cryo-FIB rank correlation & Cryo-ET spatial maps:** `fam_dino` alone has weak Cryo-FIB $\rho$ (`0.138`), pulling `zs_balanced_all` Top-1 (`42.0%`) below `fam_image` (`49.7%`) and `region_texture_r2` (`62.1%`). On Cryo-ET, `14px` DINOv2 patches are coarser than synaptic vesicles (`RCA AUROC = 0.504`).
-2. **Small-object 3D morphology sensitivity:** On Cryo-ET (`n=5`), `fam_morph` gets `0%` Top-1 ($\rho = 0.324$) because simple global speckle/surface ratios do not distinguish true vesicle rings from false-positive blobs.
-3. **Sampled 3D slices (`16` of `512`):** `sCT` evaluates DINOv2 and image alignment on `16` Z-slices (`3.1%` of the volume), missing inter-slice errors in unsampled Z-planes.
-4. **Tiny 3D GT evaluation sample (`n=5` Cryo-ET, `n=2` sCT):** Ranking gains on sCT (`0% -> 100%` Top-1) are promising but statistically small.
-5. **Cryo-ET review queue granularity:** Volume-averaged disagreement (`0.247–0.275`) compresses signal across tomograms that each contain dozens of vesicles.
+### 3.3 Which ROIs to review first
 
-### High-Leverage Next Avenues
-1. **Scale- & Modality-Adaptive Signal Weighting:** Downweight `fam_dino` when mean object diameter $< 2\times$ patch stride (`14 px`, e.g., Cryo-ET), and give higher weight to `region_texture_r2` + `region_intensity_r2` on `2D` SEM (`62.1%` Top-1 standalone) while keeping DINOv2 high on dense tissue (`sCT`).
-2. **Higher-Resolution Self-Supervised Features for Small Structures:** Replace single-scale `14px` ViT-B/14 on Cryo-ET/Cryo-FIB with **upsampled/multi-crop DINOv2**, **SAM / MicroSAM image encoder** (`16×` at `1024px` or multiscale FPN), or **2.5D UNet/ConvNeXt** features so small vesicles and thin cracks (`class 3`) stay resolved.
-3. **Learned Per-Class Boundary & Morphology Priors:** On Cryo-FIB, score `region_texture_r2` and `boundary_grad_contrast` **per class boundary** (`GIS/lamella`, `lamella/cracks`, `lamella/vacuum`) rather than macro-averaged—especially targeting `cracks` (`class 3`), where ML models most frequently under-segment or hallucinate.
-4. **Connected-Component / Hotspot Review Queue for 3D:** Rank **3D connected uncertainty components** (each disputed vesicle or tissue pocket with its `(z, y, x)` bounding box and local entropy mass) so experts jump straight to the top-50 disputed structures instead of scanning whole `512³` volumes.
-5. **Lightweight Test-Time Adaptation / Pseudo-GT Refinement:** Use high-confidence low-entropy consensus pixels (`entropy < 0.15`) as pseudo-labels to train a small per-image/per-volume Ridge/MLP boundary verifier on multi-scale Gabor + local intensity + DINO features, eliminating the `4×4` checkerboard block quantization seen in `mean_rca_residual`.
+Review priority of an ROI = mean estimated error (1 − critic Dice) over its candidates. Each
+estimate is made independently, so this asks "how much of the segmentation output for this ROI is
+likely wrong", not "do the candidates agree".
+
+![Review queues](report_figures/fig5_review_queue.png)
+
+**Figure 5.** Left: on Cryo-FIB, reviewing the top 20% of images by priority finds **61% of all
+candidate error** (perfect ordering: 72%, random: 20%); priority and true error correlate at
+Spearman 0.75. Right: on sCT the two highest priorities are WL006 and WL007.
+
+![sCT normal vs outlier](report_figures/fig6_sct_normal_vs_outlier.png)
+
+**Figure 6.** Top: a normal sCT volume. The critic outlines exactly the square and circular blocks
+missing from this candidate. Bottom: WL006, the top review priority. Eight of its ten candidates
+mark about 1% of the volume as tissue and two mark about 87%, while both networks see tissue
+almost everywhere. This is the right case for an expert: either the volume is out of distribution,
+or most candidates failed.
+
+On Cryo-ET the queue cannot be validated (5 GT tomograms), and estimated errors span a narrow range
+(0.13–0.17). Here the error maps are more useful than the volume-level queue: they point to
+individual vesicles.
+
+## 4. Limitations
+
+- **Very few 3D GT volumes.** Cryo-ET results rest on 5 tomograms and sCT on 2. About six Cryo-ET
+  feature sets were compared on the same 5 tomograms, so its numbers are somewhat optimistic; the
+  sCT Top-1 of 2/2 is encouraging but not proof. The held-out 90% of the GT will be the real test.
+- **Critic trained on this kind of damage.** The critic learns the degradations present in the GT
+  samples' candidates. The organisers say the unlabelled candidates were made the same way, but a
+  very different failure mode may be underrated.
+- **Cryo-FIB scores are relative within an image** (Section 2.3).
+- **Error-map numbers come from a handful of saved samples** (Section 3.2), not every GT sample.
+
+## 5. Reproducing
+
+Commands for training with held-out cross-validation, and for ranking new data with the trained
+models, are in the [README](README.md). Submitted rankings: `submission/final/` (one CSV per
+dataset, plus one per ROI; a single `file` column, best to worst). Evaluation tables:
+`submission/final_eval.md` and `submission/review_eval.md`.

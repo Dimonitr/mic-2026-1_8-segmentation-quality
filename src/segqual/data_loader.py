@@ -298,24 +298,6 @@ def load_mid_slice(image_path: Path | str) -> np.ndarray:
         return arr
 
 
-def select_informative_z_indices(fg_union_mask: np.ndarray, n_slices: int = 16) -> np.ndarray:
-    """Select evenly spaced Z-slice indices containing candidate foreground (never uses GT)."""
-    if fg_union_mask.ndim != 3:
-        raise ValueError(f"Expected 3D (Z, H, W) mask, got shape {fg_union_mask.shape}.")
-    if n_slices <= 0:
-        raise ValueError(f"n_slices must be positive, got {n_slices}.")
-
-    z_dim = fg_union_mask.shape[0]
-    fg_z = np.flatnonzero(fg_union_mask.any(axis=(1, 2)))
-    if len(fg_z) == 0:
-        k = min(n_slices, z_dim)
-        return np.unique(np.linspace(0, z_dim - 1, k, dtype=int))
-
-    k = min(n_slices, len(fg_z))
-    pos = np.linspace(0, len(fg_z) - 1, k, dtype=int)
-    return np.unique(fg_z[pos])
-
-
 def load_sampled_slices(image_path: Path | str, z_indices: Sequence[int]) -> np.ndarray:
     """Load only requested Z-slices from a 2D/3D TIFF without materializing multi-page volumes."""
     req = [int(z) for z in z_indices]
@@ -338,17 +320,3 @@ def load_sampled_slices(image_path: Path | str, z_indices: Sequence[int]) -> np.
             clamped = [max(0, min(z_dim - 1, z)) for z in req]
             return np.asarray(arr[clamped])
         raise ValueError(f"Unsupported image dimensions {arr.shape} in {image_path}")
-
-
-def load_25d_slice_triplets(image_path: Path | str, z_indices: Sequence[int]) -> np.ndarray:
-    """Load [z-1, z, z+1] clamped 2.5D slice triplets of shape (S, 3, H, W)."""
-    req = [int(z) for z in z_indices]
-    if not req:
-        raise ValueError("z_indices must be non-empty.")
-
-    flat_indices: List[int] = []
-    for z in req:
-        flat_indices.extend((z - 1, z, z + 1))
-
-    slices = load_sampled_slices(image_path, flat_indices)
-    return slices.reshape(len(req), 3, slices.shape[1], slices.shape[2])

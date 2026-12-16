@@ -1,0 +1,11 @@
+{
+  "spec": {
+    "kind": "column",
+    "column": "crit_soft_dice",
+    "features": [],
+    "standardize": "global",
+    "target": "gt_dice",
+    "group_col": "sample_id",
+    "l2": 1.0
+  }
+}
