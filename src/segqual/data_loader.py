@@ -119,27 +119,43 @@ def _resolve_cryofib_relpath(base_dir: Path, csv_relpath: str) -> Path:
     return base_dir / Path(rel)
 
 
-def discover_cryofib(data_root: Path | str, gt_only: bool = False) -> List[SampleRecord]:
-    """Discover 2D Cryo-FIB lamella SEM images and 4 shuffled labels (Zenodo 24786597)."""
-    del gt_only  # All 169 samples include a proofread mask via key.csv.
-    base_dir = Path(data_root) / "24786597_CryoFIB_Lamella"
+def cryofib_base_dir(data_root: Path | str) -> Path:
+    """Return the Cryo-FIB base directory (the one holding data.csv).
+
+    Accepts either the challenge data root (containing ``24786597_CryoFIB_Lamella``)
+    or a directory that directly contains ``data.csv`` (e.g. the organizers' held-out set).
+    """
+    root = Path(data_root)
+    nested = root / "24786597_CryoFIB_Lamella"
+    if (nested / "data.csv").is_file():
+        return nested
+    return root
+
+
+def discover_cryofib(
+    data_root: Path | str, gt_only: bool = False, require_key: bool = False
+) -> List[SampleRecord]:
+    """Discover 2D Cryo-FIB lamella SEM images and their shuffled labels (Zenodo 24786597).
+
+    ``key.csv`` is optional so that held-out evaluation sets (no key) can be scored;
+    pass ``require_key=True`` to enforce it.
+    """
+    base_dir = cryofib_base_dir(data_root)
     data_csv = base_dir / "data.csv"
     key_csv = base_dir / "key.csv"
 
     if not data_csv.is_file():
         raise FileNotFoundError(f"data.csv not found: {data_csv}")
-    if not key_csv.is_file():
+    if require_key and not key_csv.is_file():
         raise FileNotFoundError(f"key.csv not found: {key_csv}")
 
     key_by_id: Dict[str, Dict[str, str]] = {}
-    with key_csv.open("r", encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            key_by_id[row["image_id"]] = {
-                "A": row["A"].strip(),
-                "B": row["B"].strip(),
-                "C": row["C"].strip(),
-                "D": row["D"].strip(),
-            }
+    if key_csv.is_file():
+        with key_csv.open("r", encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                key_by_id[row["image_id"]] = {
+                    s: row[s].strip() for s in ("A", "B", "C", "D") if row.get(s)
+                }
 
     records: List[SampleRecord] = []
     with data_csv.open("r", encoding="utf-8", newline="") as f:
@@ -151,7 +167,10 @@ def discover_cryofib(data_root: Path | str, gt_only: bool = False) -> List[Sampl
 
             pred_paths: Dict[str, Path] = {}
             for slot in ("A", "B", "C", "D"):
-                lbl_path = _resolve_cryofib_relpath(base_dir, row[f"label_{slot}"])
+                rel = (row.get(f"label_{slot}") or "").strip()
+                if not rel:
+                    continue  # "up to 4" candidates per image
+                lbl_path = _resolve_cryofib_relpath(base_dir, rel)
                 if not lbl_path.is_file():
                     raise FileNotFoundError(f"CryoFIB label missing: {lbl_path}")
                 pred_paths[slot] = lbl_path
@@ -170,6 +189,8 @@ def discover_cryofib(data_root: Path | str, gt_only: bool = False) -> List[Sampl
 
             match = re.search(r"(batch_\d+)", row["image"])
             batch_id = match.group(1) if match else None
+            if gt_only and gt_path is None:
+                continue
 
             records.append(
                 SampleRecord(

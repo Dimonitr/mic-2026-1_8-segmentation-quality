@@ -1,0 +1,141 @@
+#!/usr/bin/env python
+"""Train one held-out fold of a Phase 4 reference segmenter (GPU; run on a compute node).
+
+Folds: Cryo-ET leave-one-volume-out (5), sCT leave-one-volume-out (2), Cryo-FIB leave-one-batch-out (7).
+The held-out fold is never used for model selection: we train a fixed number of steps and only
+*report* held-out Dice at the end.
+
+Example:
+    python -u scripts/train_reference.py --dataset cryoet --fold 0
+    python -u scripts/train_reference.py --dataset cryofib --fold all
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+import numpy as np  # noqa: E402
+
+from segqual.data_loader import discover_dataset  # noqa: E402
+from segqual.metrics import dice_binary, multiclass_dice  # noqa: E402
+from segqual.reference_seg import (  # noqa: E402
+    CONFIGS,
+    amp_dtype,
+    build_model,
+    build_train_transforms,
+    load_image_normalized,
+    load_target,
+    make_folds,
+    predict_prob,
+    save_checkpoint,
+)
+
+DEFAULT_DATA_ROOT = REPO_ROOT.parent / "1.8 Datasets"
+
+
+def train_fold(args, cfg, fold_idx, fold, device):
+    import torch
+    from monai.data import CacheDataset, DataLoader, list_data_collate
+    from monai.losses import DiceCELoss
+    from monai.utils import set_determinism
+
+    set_determinism(seed=args.seed + fold_idx)
+    steps = args.steps or cfg.steps
+    out_path = Path(args.models_dir) / cfg.dataset / f"fold{fold_idx}.pt"
+    if out_path.exists() and not args.overwrite:
+        print(f"[skip] {out_path} exists (use --overwrite)")
+        return
+
+    t0 = time.time()
+    data = [{"image": load_image_normalized(r)[None], "label": load_target(r)[None]} for r in fold["train"]]
+    print(f"[{cfg.dataset} fold {fold_idx}] held-out={fold['held_out_key']} train={len(data)} val={len(fold['val'])} "
+          f"load {time.time() - t0:.1f}s", flush=True)
+
+    ds = CacheDataset(data, transform=build_train_transforms(cfg), cache_rate=1.0, num_workers=min(4, len(data)), copy_cache=False)
+    sampler = torch.utils.data.RandomSampler(ds, replacement=True, num_samples=steps * cfg.items_per_batch)
+    loader = DataLoader(ds, batch_size=cfg.items_per_batch, sampler=sampler, num_workers=args.num_workers,
+                        collate_fn=list_data_collate, pin_memory=True, persistent_workers=args.num_workers > 0)
+
+    model = build_model(cfg, pretrained=True).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=cfg.lr, total_steps=steps, pct_start=0.05)
+    loss_fn = DiceCELoss(to_onehot_y=True, softmax=True)
+    dtype = amp_dtype(device)
+    scaler = torch.amp.GradScaler("cuda", enabled=(dtype == torch.float16))
+
+    model.train()
+    t0, running = time.time(), 0.0
+    for step, batch in enumerate(loader, start=1):
+        x = batch["image"].to(device, non_blocking=True)
+        y = batch["label"].to(device, non_blocking=True).long()
+        with torch.autocast(device_type=device.type, dtype=dtype, enabled=device.type == "cuda"):
+            logits = model(x)
+        loss = loss_fn(logits.float(), y)
+        opt.zero_grad(set_to_none=True)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        sched.step()
+        running += float(loss)
+        if step % args.log_every == 0 or step == steps:
+            print(f"  step {step}/{steps} loss {running / args.log_every:.4f} lr {sched.get_last_lr()[0]:.2e} "
+                  f"{(time.time() - t0) / step:.3f}s/step", flush=True)
+            running = 0.0
+
+    # Report-only held-out evaluation (never used for selection).
+    model.eval()
+    val_scores = {}
+    for r in fold["val"]:
+        prob = predict_prob([model], load_image_normalized(r), cfg, device, tta=False)
+        tgt = load_target(r)
+        if cfg.num_classes == 2:
+            val_scores[r.sample_id] = dice_binary(prob > 0.5, tgt)
+        else:
+            val_scores[r.sample_id] = multiclass_dice(prob.argmax(0), tgt, num_classes=cfg.num_classes)[0]
+    mean_val = float(np.mean(list(val_scores.values())))
+    print(f"[{cfg.dataset} fold {fold_idx}] held-out reference Dice = {mean_val:.4f} "
+          f"(train {time.time() - t0:.0f}s)", flush=True)
+
+    save_checkpoint(out_path, model, cfg, fold_idx, fold["held_out_key"],
+                    extra={"steps": steps, "val_dice": val_scores, "train_ids": [r.sample_id for r in fold["train"]]})
+    log = Path(args.models_dir) / cfg.dataset / f"fold{fold_idx}_log.json"
+    log.write_text(json.dumps({"held_out_key": fold["held_out_key"], "steps": steps, "mean_val_dice": mean_val,
+                               "val_dice": val_scores}, indent=2))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dataset", required=True, choices=sorted(CONFIGS))
+    ap.add_argument("--fold", default="all", help="fold index or 'all'")
+    ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
+    ap.add_argument("--models-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "models"))
+    ap.add_argument("--steps", type=int, default=0, help="override config steps (e.g. 50 for a smoke test)")
+    ap.add_argument("--num-workers", type=int, default=4)
+    ap.add_argument("--log-every", type=int, default=100)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--device", default="cuda")
+    args = ap.parse_args()
+
+    import torch
+
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cudnn.benchmark = True
+    device = torch.device(args.device)
+    cfg = CONFIGS[args.dataset]
+    folds = make_folds(discover_dataset(args.dataset, args.data_root, gt_only=True), args.dataset)
+    idxs = range(len(folds)) if args.fold == "all" else [int(args.fold)]
+    for i in idxs:
+        train_fold(args, cfg, i, folds[i], device)
+
+
+if __name__ == "__main__":
+    main()
