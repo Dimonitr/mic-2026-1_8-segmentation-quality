@@ -154,65 +154,112 @@ def fig_binary_case(sd: Path, data_root: Path, out: Path, ds: str, sid: str, can
     plt.close(fig)
 
 
+def _side_colorbar(fig, col_axes, im, label):
+    """Colorbar in its own axes right of `col_axes`, so the image grid keeps equal panel sizes."""
+    fig.canvas.draw()
+    boxes = [a.get_position() for a in np.ravel(col_axes)]
+    x1, y0, y1 = max(b.x1 for b in boxes), min(b.y0 for b in boxes), max(b.y1 for b in boxes)
+    cax = fig.add_axes([x1 + 0.012, y0 + 0.1 * (y1 - y0), 0.012, 0.8 * (y1 - y0)])
+    fig.colorbar(im, cax=cax, label=label)
+
+
+def _clean(axes):
+    for a in np.ravel(axes):
+        a.set_xticks([]), a.set_yticks([])
+        a.spines[:].set_visible(False)
+
+
 def fig_cryofib_case(sd: Path, data_root: Path, out: Path, sid: str, fname: str) -> None:
+    """Columns: our first choice, consensus first choice. Rows: mask overlay, critic-estimated error
+    (no GT), true error vs the proofread mask (which is the Cryo-FIB ground truth)."""
     rec = {r.sample_id: r for r in discover_dataset("cryofib", data_root)}[sid]
     img = _norm(tifffile.imread(rec.image_path).astype(np.float32))
-    df = _load_scores(sd, "cryofib")
-    d = df[df["sample_id"] == sid].set_index("candidate")
+    d = _load_scores(sd, "cryofib")
+    d = d[d["sample_id"] == sid].set_index("candidate")
     ours = d["final_oof"].idxmax()
-    cons = d["mean_pairwise_dice"].idxmax() if "mean_pairwise_dice" in d else None
+    cons = d["mean_pairwise_dice"].idxmax()
     gt = tifffile.imread(rec.gt_path)
     maps = np.load(sd / "critic_maps" / "cryofib" / f"{sid}.npz")
     cls_cmap = ListedColormap([(0, 0, 0, 0), BLUE, ORANGE, AQUA, YELLOW])
     names = ["GIS (Pt layer)", "Lamella", "Cracks & holes", "Vacuum"]
-    fig, axes = plt.subplots(2, 2, figsize=(11, 6.4), gridspec_kw={"wspace": 0.05, "hspace": 0.22})
-    axes = axes.ravel()
-    for ax, cand, label in [(axes[0], ours, "Our first choice"), (axes[1], cons, "Consensus first choice")]:
+    fig, axes = plt.subplots(3, 2, figsize=(10, 10.2), gridspec_kw={"wspace": 0.04, "hspace": 0.22})
+    for col, (cand, label) in enumerate([(ours, "Our first choice"), (cons, "Consensus first choice")]):
         m = tifffile.imread(rec.pred_paths[cand])
-        ax.imshow(img, cmap="gray")
-        ax.imshow(m, cmap=cls_cmap, vmin=0, vmax=4, alpha=0.45, interpolation="nearest")
-        ax.set_title(f"{label}: label {cand} ({d.loc[cand, 'source']})\ntrue Dice {d.loc[cand, 'gt_dice']:.3f}",
-                     loc="left", fontsize=9.5)
-    m = tifffile.imread(rec.pred_paths[cons])
-    im = axes[2].imshow(_err_map(m, maps[cons], True), cmap=SEQ, vmin=0, vmax=1)
-    axes[2].set_title(f"Critic-estimated error of label {cons}\n(no GT used)", loc="left", fontsize=9.5)
-    axes[3].imshow(m != gt, cmap=SEQ, vmin=0, vmax=1)
-    axes[3].set_title(f"True error of label {cons}\n(vs proofread mask)", loc="left", fontsize=9.5)
-    for a in axes:
-        a.set_xticks([]), a.set_yticks([])
-        a.spines[:].set_visible(False)
-    fig.colorbar(im, ax=axes[2:].tolist(), fraction=0.025, pad=0.01)
-    axes[0].legend(handles=[Patch(color=c, label=n) for c, n in zip([BLUE, ORANGE, AQUA, YELLOW], names)],
-                   loc="lower left", fontsize=7.5, framealpha=0.85)
+        axes[0, col].imshow(img, cmap="gray")
+        axes[0, col].imshow(m, cmap=cls_cmap, vmin=0, vmax=4, alpha=0.45, interpolation="nearest")
+        src = "proofread = GT" if d.loc[cand, "source"] == "proofread" else d.loc[cand, "source"]
+        axes[0, col].set_title(f"{label}: label {cand} ({src})\n"
+                               f"true Dice {d.loc[cand, 'gt_dice']:.3f}", loc="left", fontsize=9.5)
+        if cand in maps:
+            im = axes[1, col].imshow(_err_map(m, maps[cand], True), cmap=SEQ, vmin=0, vmax=1)
+            axes[1, col].set_title(f"Critic-estimated error of label {cand}\n(no GT used)", loc="left", fontsize=9.5)
+        else:  # critic maps were saved for the ML masks only
+            axes[1, col].text(0.5, 0.5, "critic map not saved\nfor this label", ha="center", va="center",
+                              color=TEXT2, transform=axes[1, col].transAxes)
+        axes[2, col].imshow(m != gt, cmap=SEQ, vmin=0, vmax=1)
+        axes[2, col].set_title(f"True error of label {cand}\n(≠ proofread mask)", loc="left", fontsize=9.5)
+    _clean(axes)
+    _side_colorbar(fig, axes[1:, -1], im, "error (0 = right, 1 = wrong)")
+    fig.legend(handles=[Patch(color=c, label=n) for c, n in zip([BLUE, ORANGE, AQUA, YELLOW], names)],
+               loc="lower left", bbox_to_anchor=(0.91, 0.70), fontsize=9, frameon=False, title="Classes")
     fig.savefig(out / fname)
     plt.close(fig)
 
 
 def fig_sct_outlier(sd: Path, data_root: Path, out: Path, sid: str = "WL006", normal: str = "WL011",
                     z: int = 256) -> None:
+    """Top: a GT volume (image+GT, candidate, critic error, true error).
+    Bottom: WL006 without GT (image, reference probability, top- and bottom-ranked candidates, critic error)."""
     recs = {r.sample_id: r for r in discover_dataset("sct", data_root)}
     scores = _load_scores(sd, "sct").set_index(["sample_id", "candidate"])
-    fig, axes = plt.subplots(2, 3, figsize=(11, 7.4), gridspec_kw={"wspace": 0.05, "hspace": 0.2})
-    for row, s_id, note in [(axes[0], normal, "GT available"), (axes[1], sid, "no GT; review priority #1")]:
-        rec = recs[s_id]
-        maps = np.load(sd / "critic_maps" / "sct" / f"{s_id}.npz")
-        d = scores.loc[s_id]
-        cand = d["crit_soft_dice"].idxmin()  # show the candidate the critic distrusts most
-        img = _norm(tifffile.imread(rec.image_path, key=z).astype(np.float32))
-        m = tifffile.imread(rec.pred_paths[cand], key=z) > 0
-        row[0].imshow(img, cmap="gray")
-        row[0].set_title(f"{s_id} ({note})\nimage, z={z}", loc="left", fontsize=9.5)
-        row[1].imshow(img, cmap="gray")
-        row[1].imshow(np.ma.masked_where(~m, m), cmap=ListedColormap([ORANGE]), alpha=0.45, interpolation="nearest")
-        gt_txt = "" if pd.isna(d.loc[cand, "gt_dice"]) else f" | true Dice {d.loc[cand, 'gt_dice']:.3f}"
-        row[1].set_title(f"candidate {cand} (orange = tissue)\ncritic estimate {d.loc[cand, 'crit_soft_dice']:.3f}{gt_txt}",
-                         loc="left", fontsize=9.5)
-        im = row[2].imshow(_err_map(m, maps[cand][z], False), cmap=SEQ, vmin=0, vmax=1)
-        row[2].set_title("critic-estimated error\n(no GT used)", loc="left", fontsize=9.5)
-        for a in row:
-            a.set_xticks([]), a.set_yticks([])
-            a.spines[:].set_visible(False)
-    fig.colorbar(im, ax=axes[:, 2].tolist(), fraction=0.04, pad=0.01)
+    tissue = ListedColormap([ORANGE])
+    fig, axes = plt.subplots(2, 5, figsize=(15.5, 7.0), gridspec_kw={"wspace": 0.06, "hspace": 0.3})
+
+    def overlay(ax, img, m):
+        ax.imshow(img, cmap="gray")
+        ax.imshow(np.ma.masked_where(~m, m), cmap=tissue, alpha=0.45, interpolation="nearest")
+
+    # --- top row: GT volume
+    rec, d = recs[normal], scores.loc[normal]
+    maps = np.load(sd / "critic_maps" / "sct" / f"{normal}.npz")
+    cand = d["crit_soft_dice"].idxmin()
+    img = _norm(tifffile.imread(rec.image_path, key=z).astype(np.float32))
+    gt = tifffile.imread(rec.gt_path, key=z) > 0
+    m = tifffile.imread(rec.pred_paths[cand], key=z) > 0
+    r = axes[0]
+    r[0].imshow(img, cmap="gray")
+    r[0].set_title(f"{normal} (GT available)\nimage, z={z}", loc="left", fontsize=9.5)
+    overlay(r[1], img, gt)
+    r[1].set_title("Ground truth (orange = tissue)\nshown for comparison only", loc="left", fontsize=9.5)
+    overlay(r[2], img, m)
+    r[2].set_title(f"Lowest-ranked: {cand}\ncritic {d.loc[cand, 'crit_soft_dice']:.3f} | "
+                   f"true Dice {d.loc[cand, 'gt_dice']:.3f}", loc="left", fontsize=9.5)
+    im = r[3].imshow(_err_map(m, maps[cand][z], False), cmap=SEQ, vmin=0, vmax=1)
+    r[3].set_title("Critic-estimated error\n(no GT used)", loc="left", fontsize=9.5)
+    r[4].imshow(m ^ gt, cmap=SEQ, vmin=0, vmax=1)
+    r[4].set_title("True error\n(candidate ≠ GT)", loc="left", fontsize=9.5)
+    del maps
+
+    # --- bottom row: WL006, no GT
+    rec, d = recs[sid], scores.loc[sid]
+    order = d["final_score"].sort_values(ascending=False)
+    top, bottom = order.index[0], order.index[-1]
+    img = _norm(tifffile.imread(rec.image_path, key=z).astype(np.float32))
+    prob = np.load(sd / "prob_maps" / "sct" / f"{sid}.npz")["prob_u8"][z].astype(np.float32) / 255.0
+    maps = np.load(sd / "critic_maps" / "sct" / f"{sid}.npz")
+    r = axes[1]
+    r[0].imshow(img, cmap="gray")
+    r[0].set_title(f"{sid} (no GT; review priority #1)\nimage, z={z}", loc="left", fontsize=9.5)
+    r[1].imshow(prob, cmap=SEQ, vmin=0, vmax=1)
+    r[1].set_title("Reference network\ntissue probability (no candidate)", loc="left", fontsize=9.5)
+    for ax, c, lab in [(r[2], top, "Top-ranked"), (r[3], bottom, "Lowest-ranked")]:
+        overlay(ax, img, tifffile.imread(rec.pred_paths[c], key=z) > 0)
+        ax.set_title(f"{lab}: {c}\ncritic estimate {d.loc[c, 'crit_soft_dice']:.3f}", loc="left", fontsize=9.5)
+    mb = tifffile.imread(rec.pred_paths[bottom], key=z) > 0
+    r[4].imshow(_err_map(mb, maps[bottom][z], False), cmap=SEQ, vmin=0, vmax=1)
+    r[4].set_title(f"Critic-estimated error of {bottom}\n(no GT used)", loc="left", fontsize=9.5)
+    _clean(axes)
+    _side_colorbar(fig, axes[:, -1], im, "error / probability (0–1)")
     fig.savefig(out / "fig6_sct_normal_vs_outlier.png")
     plt.close(fig)
 
