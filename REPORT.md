@@ -140,15 +140,19 @@ estimates are 0.804 and 0.792.
 
 ![Cryo-FIB case](report_figures/fig4_cryofib_case.png)
 
-**Figure 4.** A Cryo-FIB image where consensus picks an ML mask (Dice 0.855) because the models
-share the same mistake, while our scorer picks the proofread mask. The critic localises the ML
-mask's errors along the bottom and right edge of the lamella and the stray patch at the top right.
+**Figure 4.** A Cryo-FIB image where consensus picks an ML mask (label D, Dice 0.855) because the
+models share the same mistake, while our scorer picks the proofread mask (label B, which is the
+ground truth here). Rows: masks, critic-estimated error (no GT), and true error against the
+proofread mask. The critic estimates almost no error for B and localises D's errors along the
+bottom and right edge of the lamella and the stray patch at the top right, matching the true error.
 
 ### 3.3 Which ROIs to review first
 
 Review priority of an ROI = mean estimated error (1 − critic Dice) over its candidates. Each
 estimate is made independently, so this asks "how much of the segmentation output for this ROI is
-likely wrong", not "do the candidates agree".
+likely wrong", not "do the candidates agree". The review queue CSV also lists the estimated Dice of
+the selected (top-ranked) candidate, which answers the separate question "can I trust the mask I
+am given?".
 
 ![Review queues](report_figures/fig5_review_queue.png)
 
@@ -158,11 +162,14 @@ Spearman 0.75. Right: on sCT the two highest priorities are WL006 and WL007.
 
 ![sCT normal vs outlier](report_figures/fig6_sct_normal_vs_outlier.png)
 
-**Figure 6.** Top: a normal sCT volume. The critic outlines exactly the square and circular blocks
-missing from this candidate. Bottom: WL006, the top review priority. Eight of its ten candidates
-mark about 1% of the volume as tissue and two mark about 87%, while both networks see tissue
-almost everywhere. This is the right case for an expert: either the volume is out of distribution,
-or most candidates failed.
+**Figure 6.** Top: WL011, a GT volume, showing its lowest-ranked candidate. The critic's
+error map (no GT) recovers the square and circular blocks missing from this candidate, as the true
+error map confirms. Bottom: WL006 (no GT), the top review priority. The reference network sees tissue
+almost everywhere. Two candidates agree (estimated Dice 0.94 and 0.93, ranked first and second),
+while the other eight mark only about 1% of the volume and are estimated at 0.02–0.04. The ranking
+is therefore confident. The volume tops the review queue because most of its segmentations failed,
+which is worth an expert's attention (why did eight pipelines break on this volume?), even though
+the best candidate is likely fine.
 
 On Cryo-ET the queue cannot be validated (5 GT tomograms), and estimated errors span a narrow range
 (0.13–0.17). Here the error maps are more useful than the volume-level queue: they point to
