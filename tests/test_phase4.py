@@ -265,3 +265,30 @@ class TestFinalRanker(unittest.TestCase):
                            target="is_proofread", group_col="batch_id")
         oof = out_of_fold(df, within)
         self.assertEqual(int(oof.notna().sum()), len(df))
+
+
+class TestPipelineFeatures(unittest.TestCase):
+    def _record(self, td, shape):
+        import tifffile
+
+        rng = np.random.default_rng(0)
+        img = rng.random(shape, dtype=np.float32)
+        path = Path(td) / "img.tif"
+        tifffile.imwrite(path, img)
+        return SampleRecord("toy", "S0", None, False, 2, path, {}), img
+
+    def test_3d_features_independent_of_other_candidates(self):
+        from segqual.pipeline import evenly_spaced_z, single_mask_features
+
+        np.testing.assert_array_equal(evenly_spaced_z(10, 4), [0, 3, 6, 9])
+        with tempfile.TemporaryDirectory() as td:
+            rec, img = self._record(td, (12, 40, 40))
+            a = np.zeros(img.shape, np.uint8)
+            a[3:9, 10:30, 10:30] = 1
+            b = np.zeros(img.shape, np.uint8)
+            b[0:12, 0:20, 0:40] = 1  # very different second candidate
+            alone = single_mask_features(rec, {"a": a}, n_3d_slices=6)["a"]
+            both = single_mask_features(rec, {"a": a, "b": b}, n_3d_slices=6)["a"]
+            self.assertEqual(alone, both)
+            self.assertIn("region_texture_r2", alone)
+            self.assertIn("morph_stability", alone)

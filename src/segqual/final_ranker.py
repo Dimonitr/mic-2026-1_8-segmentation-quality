@@ -1,8 +1,8 @@
 """Final per-dataset candidate scorers (consensus-free), selected by out-of-fold evaluation.
 
 * sct     : critic soft Dice directly (no fitting; only 2 GT volumes).
-* cryoet  : linear pairwise ranker (fusion.fit_pairwise_ranker) on critic scores + Phase 3
-            single-mask image/morphology features, *globally* standardized with training-set
+* cryoet  : linear pairwise ranker (fusion.fit_pairwise_ranker) on critic scores + classical
+            single-mask image/shape features, *globally* standardized with training-set
             statistics -> each candidate's score depends only on its own mask and image.
 * cryofib : linear pairwise ranker trained to put the proofread mask first, on features
             standardized *within each image* (z-score across that image's candidates). This
@@ -10,7 +10,8 @@
             own feature values (needed: texture R^2 differs ~1e-3 between candidates but much
             more between images).
 
-Out-of-fold results on the GT subsets (Dec 2026): see outputs/phase4/phase4_final_eval.md.
+Features come from scripts/score_candidates.py (segqual.pipeline). Out-of-fold results on the GT
+subsets: outputs/phase4/final_eval.md.
 """
 
 from __future__ import annotations
@@ -30,13 +31,12 @@ REF_2D = ["ref_soft_dice", "ref_hard_dice", "ref_conf_dice", "ref_neg_err_frac",
           "ref_dice_c1", "ref_dice_c2", "ref_dice_c3", "ref_dice_c4"]
 CRIT_2D = ["crit_soft_dice", "crit_hard_dice", "crit_conf_dice", "crit_neg_err_frac",
            "crit_dice_c1", "crit_dice_c2", "crit_dice_c3", "crit_dice_c4"]
-P3_3D = ["boundary_grad_contrast", "boundary_grad_orient", "region_intensity_r2", "region_texture_r2",
+SHAPE_3D = ["boundary_grad_contrast", "boundary_grad_orient", "region_intensity_r2", "region_texture_r2",
          "neg_speckle_count_log", "neg_speckle_area_frac", "neg_frag_log", "morph_stability",
          "z_slice_continuity", "neg_surface_vol_ratio"]
-P3_2D = ["boundary_grad_contrast", "boundary_grad_orient", "region_intensity_r2", "region_texture_r2",
+SHAPE_2D = ["boundary_grad_contrast", "boundary_grad_orient", "region_intensity_r2", "region_texture_r2",
          "neg_speckle_count_log", "neg_speckle_area_frac", "neg_frag_log", "morph_stability",
          "lamella_largest_cc_frac", "topology_valid", "neg_boundary_roughness"]
-DINO = ["dino_compactness", "dino_proto_margin", "dino_boundary_jump", "dino_rca_dice"]
 
 
 @dataclass
@@ -52,8 +52,8 @@ class FinalSpec:
 
 SPECS: Dict[str, FinalSpec] = {
     "sct": FinalSpec(kind="column", column="crit_soft_dice"),
-    "cryoet": FinalSpec(kind="pairwise", features=CRIT + P3_3D, standardize="global", group_col="sample_id"),
-    "cryofib": FinalSpec(kind="pairwise", features=CRIT_2D + REF_2D + P3_2D + DINO, standardize="within",
+    "cryoet": FinalSpec(kind="pairwise", features=CRIT + SHAPE_3D, standardize="global", group_col="sample_id"),
+    "cryofib": FinalSpec(kind="pairwise", features=CRIT_2D + REF_2D + SHAPE_2D, standardize="within",
                          target="is_proofread", group_col="batch_id"),
 }
 

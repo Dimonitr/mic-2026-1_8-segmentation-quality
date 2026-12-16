@@ -2,18 +2,17 @@
 #SBATCH -J segqual_phase4
 #SBATCH --output=out/%x.%j.out
 #SBATCH --error=out/%x.%j.err
-#SBATCH -t 08:00:00
-#SBATCH --mem=64G
+#SBATCH -t 24:00:00
+#SBATCH --mem=120G
 #SBATCH --partition=gpu
-#SBATCH --gres=gpu:tesla:1
-#SBATCH --cpus-per-task=8
+#SBATCH --gres=gpu:h200-141g:1
+#SBATCH --cpus-per-task=16
 #SBATCH -A revvity
 
 # Usage:
-#   sbatch scripts/run_phase4.sbatch all              # train all folds + score, all 3 datasets
+#   sbatch scripts/run_phase4.sbatch all              # train reference+critic folds, score, fit, export
 #   sbatch scripts/run_phase4.sbatch cryoet           # one dataset
-#   sbatch scripts/run_phase4.sbatch smoke            # 30-step / 1-sample pipeline check (~minutes)
-# Also works in an interactive GPU shell: bash scripts/run_phase4.sbatch cryofib
+# Sequential (one fold at a time); for interactive runs use the README commands instead.
 
 set -euo pipefail
 TARGET="${1:-all}"
@@ -38,28 +37,19 @@ nvidia-smi --query-gpu=name,memory.total --format=csv || true
 run_dataset () {
     local ds="$1"
     python -u scripts/train_reference.py --dataset "$ds" --fold all --num-workers "$NW"
-    python -u scripts/score_reference.py --dataset "$ds"
+    python -u scripts/train_reference.py --dataset "$ds" --fold all --num-workers "$NW" --critic
+    python -u scripts/score_candidates.py --dataset "$ds"
 }
 
 case "$TARGET" in
-    smoke)
-        for ds in cryofib cryoet sct; do
-            python -u scripts/train_reference.py --dataset "$ds" --fold 0 --steps 30 --log-every 10 \
-                --num-workers "$NW" --models-dir outputs/phase4_smoke/models --overwrite
-            # Smoke checkpoints exist only for fold 0, so score with the ensemble path on 1 sample.
-            python -u scripts/score_reference.py --dataset "$ds" --models-dir outputs/phase4_smoke/models \
-                --output-dir outputs/phase4_smoke --ensemble-all --limit 1
-        done
-        ;;
     all)
         for ds in cryofib cryoet sct; do run_dataset "$ds"; done
-        python -u scripts/evaluate_phase4.py
+        python -u scripts/fit_final_ranker.py --export-dir submission/final
         ;;
     cryoet|sct|cryofib)
         run_dataset "$TARGET"
-        python -u scripts/evaluate_phase4.py --datasets "$TARGET"
         ;;
     *)
-        echo "Unknown target '$TARGET' (all | smoke | cryoet | sct | cryofib)"; exit 1 ;;
+        echo "Unknown target '$TARGET' (all | cryoet | sct | cryofib)"; exit 1 ;;
 esac
 echo "=== Done ==="
