@@ -25,7 +25,10 @@ from segqual.reference_seg import REF_SCORE_COLUMNS  # noqa: E402
 
 KEY = ["dataset", "sample_id", "candidate"]
 BASELINES = ["mean_pairwise_dice", "fam_consensus", "zs_balanced_all", "fam_image", "fam_morph", "fam_dino", "zs_single_mask"]
-CONSENSUS_FREE = {"fam_image", "fam_morph", "fam_dino", "zs_single_mask", "gbdt_ref", "gbdt_ref_plus_p3", *REF_SCORE_COLUMNS}
+CRIT_SCORE_COLUMNS = tuple(c.replace("ref_", "crit_", 1) for c in REF_SCORE_COLUMNS)
+FIB_SINGLE_FEATURES = ["region_texture_r2", "region_intensity_r2", "morph_stability"]
+CONSENSUS_FREE = {"fam_image", "fam_morph", "fam_dino", "zs_single_mask", "gbdt_ref", "gbdt_ref_plus_p3",
+                  "gbdt_all_single_mask", *REF_SCORE_COLUMNS, *CRIT_SCORE_COLUMNS, *FIB_SINGLE_FEATURES}
 P3_SINGLE_MASK_FEATURES = [
     "boundary_grad_contrast", "boundary_grad_orient", "region_intensity_r2", "region_texture_r2",
     "neg_speckle_count_log", "neg_speckle_area_frac", "neg_frag_log", "morph_stability",
@@ -40,6 +43,10 @@ def load(dataset: str, p4_dir: Path, p3_dir: Path) -> pd.DataFrame:
     p3 = pd.read_csv(p3_dir / f"{dataset}_final_rankings.csv", dtype={"candidate": str})
     p3["zs_single_mask"] = p3[["fam_image", "fam_morph", "fam_dino"]].mean(axis=1, skipna=True)
     df = ref.merge(p3[KEY + [c for c in BASELINES if c in p3.columns]], on=KEY, how="left")
+    crit_path = p4_dir / f"{dataset}_critic_scores.csv"
+    if crit_path.is_file():
+        crit = pd.read_csv(crit_path, dtype={"candidate": str})
+        df = df.merge(crit[KEY + [c for c in crit.columns if c.startswith("crit_") and c != "crit_mode"]], on=KEY, how="left")
     feats_path = p3_dir / f"{dataset}_features.csv"
     if feats_path.is_file():
         f = pd.read_csv(feats_path, dtype={"candidate": str})
@@ -53,8 +60,12 @@ def add_cryofib_gbdt(df: pd.DataFrame, seed: int = 0) -> pd.DataFrame:
     from sklearn.ensemble import HistGradientBoostingRegressor
     from sklearn.model_selection import LeaveOneGroupOut
 
-    ref_feats = [c for c in df.columns if c.startswith("ref_")]
-    sets = {"gbdt_ref": ref_feats, "gbdt_ref_plus_p3": ref_feats + [c for c in P3_SINGLE_MASK_FEATURES if c in df.columns]}
+    num = lambda pre: [c for c in df.columns if c.startswith(pre) and pd.api.types.is_numeric_dtype(df[c])]  # noqa: E731
+    ref_feats, crit_feats = num("ref_"), num("crit_")
+    p3_feats = [c for c in P3_SINGLE_MASK_FEATURES if c in df.columns]
+    sets = {"gbdt_ref": ref_feats, "gbdt_ref_plus_p3": ref_feats + p3_feats}
+    if crit_feats:
+        sets["gbdt_all_single_mask"] = ref_feats + crit_feats + p3_feats
     y = df["gt_dice"].to_numpy()
     groups = df["batch_id"].astype(str).to_numpy()
     for name, cols in sets.items():
@@ -102,7 +113,9 @@ def main():
         df = load(ds, p4, p3)
         if ds == "cryofib":
             df = add_cryofib_gbdt(df)
-        cols = [c for c in list(REF_SCORE_COLUMNS) + ["gbdt_ref", "gbdt_ref_plus_p3"] + BASELINES if c in df.columns]
+        extra = FIB_SINGLE_FEATURES if ds == "cryofib" else []
+        cols = [c for c in list(REF_SCORE_COLUMNS) + list(CRIT_SCORE_COLUMNS) + extra
+                + ["gbdt_ref", "gbdt_ref_plus_p3", "gbdt_all_single_mask"] + BASELINES if c in df.columns]
         res = evaluate_scoring_columns(df, cols)
         summary[ds] = res
         n = df["sample_id"].nunique()
@@ -115,7 +128,7 @@ def main():
                       f"({r['mean_oracle_gt_dice']:.4f} / {r['mean_random_gt_dice']:.4f}) |")
         md.append("")
         if ds != "cryofib":
-            ps = per_sample_spearman(df, ["ref_soft_dice", "ref_conf_dice", "mean_pairwise_dice", "zs_single_mask"])
+            ps = per_sample_spearman(df, ["ref_soft_dice", "crit_soft_dice", "mean_pairwise_dice", "zs_single_mask"])
             md += ["Per-sample Spearman:", "", *_md_table(ps.round(3)), ""]
         df.to_csv(p4 / f"{ds}_eval_merged.csv", index=False)
         print("\n".join(md[-(len(res) + 6):]))

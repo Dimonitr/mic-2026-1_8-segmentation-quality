@@ -41,6 +41,20 @@ class RefConfig:
     sw_batch_size: int
     flip_axes: Tuple[int, ...]  # spatial axes (channel-less) used for flip aug and TTA
     rot90_axes: Optional[Tuple[int, int]]
+    # Critic mode: input = [image, candidate mask (binary or one-hot)], target = GT.
+    critic: bool = False
+
+    @property
+    def in_channels(self) -> int:
+        if not self.critic:
+            return 1
+        return 2 if self.num_classes == 2 else 1 + self.num_classes
+
+
+def as_critic(cfg: "RefConfig") -> "RefConfig":
+    from dataclasses import replace
+
+    return replace(cfg, critic=True)
 
 
 CONFIGS: Dict[str, RefConfig] = {
@@ -112,7 +126,7 @@ def build_train_transforms(cfg: RefConfig):
     """MONAI dict transforms. Deterministic index precomputation is cached by CacheDataset."""
     from monai import transforms as T
 
-    keys = ["image", "label"]
+    keys = ["image", "label"] + (["cands"] if cfg.critic else [])
     if cfg.dataset == "cryoet":
         crop = [
             T.FgBgToIndicesd(keys="label"),
@@ -180,12 +194,12 @@ def build_model(cfg: RefConfig, pretrained: bool = True):
         from monai.networks.nets import UNet
 
         return UNet(
-            spatial_dims=3, in_channels=1, out_channels=cfg.num_classes,
+            spatial_dims=3, in_channels=cfg.in_channels, out_channels=cfg.num_classes,
             channels=(32, 64, 128, 256, 320), strides=(2, 2, 2, 2), num_res_units=2, norm="instance",
         )
     import segmentation_models_pytorch as smp
 
-    return smp.Unet("resnet34", encoder_weights="imagenet" if pretrained else None, in_channels=1, classes=cfg.num_classes)
+    return smp.Unet("resnet34", encoder_weights="imagenet" if pretrained else None, in_channels=cfg.in_channels, classes=cfg.num_classes)
 
 
 def amp_dtype(device) -> "torch.dtype":  # noqa: F821
@@ -231,14 +245,33 @@ def _tta_flip_sets(cfg: RefConfig, tta: bool) -> List[Tuple[int, ...]]:
     return [c for r in range(len(axes) + 1) for c in itertools.combinations(axes, r)]
 
 
-def predict_prob(models: Sequence, image: np.ndarray, cfg: RefConfig, device, tta: bool = True, stitch_device=None) -> np.ndarray:
+def critic_input(image, mask, cfg: RefConfig):
+    """Stack image (B,1,...) with the candidate mask (B,1,...) -> binary: 2 ch; multiclass: 1 + C one-hot."""
+    import torch
+    import torch.nn.functional as F
+
+    if cfg.num_classes == 2:
+        return torch.cat([image, (mask > 0).to(image.dtype)], dim=1)
+    oh = F.one_hot(mask[:, 0].long().clamp(0, cfg.num_classes - 1), cfg.num_classes)
+    oh = oh.movedim(-1, 1).to(image.dtype)
+    return torch.cat([image, oh], dim=1)
+
+
+def predict_prob(models: Sequence, image: np.ndarray, cfg: RefConfig, device, tta: bool = True, stitch_device=None,
+                 cond_mask: Optional[np.ndarray] = None) -> np.ndarray:
     """Ensemble/TTA-averaged softmax probabilities.
 
+    For critic configs pass ``cond_mask`` (the candidate being judged).
     Returns float32 array: binary -> foreground prob with image shape; multiclass -> (C, *shape).
     """
     import torch
 
     x = torch.from_numpy(np.ascontiguousarray(image, dtype=np.float32))[None, None].to(device)
+    if cfg.critic:
+        if cond_mask is None:
+            raise ValueError("critic config requires cond_mask")
+        m = torch.from_numpy(np.ascontiguousarray(cond_mask, dtype=np.uint8))[None, None].to(device)
+        x = critic_input(x, m, cfg)
     dtype = amp_dtype(device)
     acc = None
     n = 0

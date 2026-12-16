@@ -5,9 +5,12 @@ Folds: Cryo-ET leave-one-volume-out (5), sCT leave-one-volume-out (2), Cryo-FIB 
 The held-out fold is never used for model selection: we train a fixed number of steps and only
 *report* held-out Dice at the end.
 
+With --critic the network instead sees [image, candidate mask] and predicts the GT; it is trained on
+the real candidate masks of the GT samples (plus the GT itself for 3D), one random candidate per crop.
+
 Example:
     python -u scripts/train_reference.py --dataset cryoet --fold 0
-    python -u scripts/train_reference.py --dataset cryofib --fold all
+    python -u scripts/train_reference.py --dataset cryofib --fold all --critic
 """
 
 from __future__ import annotations
@@ -24,12 +27,16 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 import numpy as np  # noqa: E402
 
-from segqual.data_loader import discover_dataset  # noqa: E402
+from scipy.stats import spearmanr  # noqa: E402
+
+from segqual.data_loader import discover_dataset, load_sample  # noqa: E402
 from segqual.metrics import dice_binary, multiclass_dice  # noqa: E402
 from segqual.reference_seg import (  # noqa: E402
     CONFIGS,
     amp_dtype,
     apply_per_sample,
+    as_critic,
+    critic_input,
     build_gpu_intensity_transforms,
     build_model,
     build_train_transforms,
@@ -38,9 +45,38 @@ from segqual.reference_seg import (  # noqa: E402
     make_folds,
     predict_prob,
     save_checkpoint,
+    score_binary_candidate,
+    score_multiclass_candidate,
 )
 
 DEFAULT_DATA_ROOT = REPO_ROOT.parent / "1.8 Datasets"
+
+
+def _load_item(rec, cfg):
+    item = {"image": load_image_normalized(rec)[None], "label": load_target(rec)[None]}
+    if cfg.critic:
+        _, preds, gt = load_sample(rec, load_image=False, num_workers=4)
+        cands = list(preds.values())
+        if not rec.is_multiclass:  # Cryo-FIB already contains the proofread (= GT) mask
+            cands.append(gt)
+        item["cands"] = np.stack(cands).astype(np.uint8)
+    return item
+
+
+def _critic_val_spearman(model, rec, cfg, device):
+    """Report-only: Spearman between critic soft Dice and true Dice over the held-out candidates."""
+    image = load_image_normalized(rec)
+    _, preds, gt = load_sample(rec, load_image=False, num_workers=4)
+    est, true = [], []
+    for mask in preds.values():
+        prob = predict_prob([model], image, cfg, device, tta=False, cond_mask=mask)
+        if rec.is_multiclass:
+            est.append(score_multiclass_candidate(mask, prob)["ref_soft_dice"])
+            true.append(multiclass_dice(mask, gt, num_classes=cfg.num_classes)[0])
+        else:
+            est.append(score_binary_candidate(mask, prob)["ref_soft_dice"])
+            true.append(dice_binary(mask, gt))
+    return float(spearmanr(est, true).statistic) if np.std(true) > 0 else float("nan")
 
 
 def train_fold(args, cfg, fold_idx, fold, device):
@@ -57,7 +93,7 @@ def train_fold(args, cfg, fold_idx, fold, device):
         return
 
     t0 = time.time()
-    data = [{"image": load_image_normalized(r)[None], "label": load_target(r)[None]} for r in fold["train"]]
+    data = [_load_item(r, cfg) for r in fold["train"]]
     print(f"[{cfg.dataset} fold {fold_idx}] held-out={fold['held_out_key']} train={len(data)} val={len(fold['val'])} "
           f"load {time.time() - t0:.1f}s", flush=True)
 
@@ -78,6 +114,10 @@ def train_fold(args, cfg, fold_idx, fold, device):
     t0, running = time.time(), 0.0
     for step, batch in enumerate(loader, start=1):
         x = apply_per_sample(gpu_aug, batch["image"].to(device, non_blocking=True))
+        if cfg.critic:  # one random candidate per crop as the mask to judge
+            c = batch["cands"].to(device, non_blocking=True)
+            pick = torch.randint(0, c.shape[1], (c.shape[0],), device=device)
+            x = critic_input(x, c[torch.arange(c.shape[0], device=device), pick][:, None], cfg)
         y = batch["label"].to(device, non_blocking=True).long()
         with torch.autocast(device_type=device.type, dtype=dtype, enabled=device.type == "cuda"):
             logits = model(x)
@@ -98,14 +138,18 @@ def train_fold(args, cfg, fold_idx, fold, device):
     model.eval()
     val_scores = {}
     for r in fold["val"]:
+        if cfg.critic:
+            val_scores[r.sample_id] = _critic_val_spearman(model, r, cfg, device)
+            continue
         prob = predict_prob([model], load_image_normalized(r), cfg, device, tta=False)
         tgt = load_target(r)
         if cfg.num_classes == 2:
             val_scores[r.sample_id] = dice_binary(prob > 0.5, tgt)
         else:
             val_scores[r.sample_id] = multiclass_dice(prob.argmax(0), tgt, num_classes=cfg.num_classes)[0]
-    mean_val = float(np.mean(list(val_scores.values())))
-    print(f"[{cfg.dataset} fold {fold_idx}] held-out reference Dice = {mean_val:.4f} "
+    mean_val = float(np.nanmean(list(val_scores.values())))
+    what = "critic Spearman(soft Dice vs GT Dice)" if cfg.critic else "reference Dice"
+    print(f"[{cfg.dataset} fold {fold_idx}] held-out {what} = {mean_val:.4f} "
           f"(train {time.time() - t0:.0f}s)", flush=True)
 
     save_checkpoint(out_path, model, cfg, fold_idx, fold["held_out_key"],
@@ -120,7 +164,8 @@ def main():
     ap.add_argument("--dataset", required=True, choices=sorted(CONFIGS))
     ap.add_argument("--fold", default="all", help="fold index or 'all'")
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
-    ap.add_argument("--models-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "models"))
+    ap.add_argument("--models-dir", default=None, help="default: outputs/phase4/{models|critic_models}")
+    ap.add_argument("--critic", action="store_true", help="train the (image, candidate) -> GT critic")
     ap.add_argument("--steps", type=int, default=0, help="override config steps (e.g. 50 for a smoke test)")
     ap.add_argument("--patch-size", type=int, nargs="+", default=None, help="override patch size, e.g. 64 192 192")
     ap.add_argument("--crops-per-item", type=int, default=0, help="override random crops per sampled image/volume")
@@ -139,7 +184,9 @@ def main():
     torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
     device = torch.device(args.device)
-    cfg = CONFIGS[args.dataset]
+    cfg = as_critic(CONFIGS[args.dataset]) if args.critic else CONFIGS[args.dataset]
+    if args.models_dir is None:
+        args.models_dir = str(REPO_ROOT / "outputs" / "phase4" / ("critic_models" if args.critic else "models"))
     overrides = {k: v for k, v in {
         "patch_size": tuple(args.patch_size) if args.patch_size else None,
         "crops_per_item": args.crops_per_item or None,

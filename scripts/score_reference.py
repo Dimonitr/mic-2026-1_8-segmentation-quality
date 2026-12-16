@@ -9,8 +9,12 @@ Outputs (in --output-dir):
   <dataset>_ref_scores.csv                     per-candidate scores (+ gt_dice where GT exists)
   prob_maps/<dataset>/<sample_id>.npz          uint8 reference probabilities (optional)
 
+With --critic, each candidate is passed through the critic together with the image and scored by
+agreement with the critic's corrected segmentation (columns prefixed crit_; <dataset>_critic_scores.csv).
+
 Examples:
     python -u scripts/score_reference.py --dataset cryoet
+    python -u scripts/score_reference.py --dataset cryoet --critic
     python -u scripts/score_reference.py --dataset cryofib --data-root /path/to/heldout --ensemble-all \
         --output-dir outputs/phase4_heldout
 """
@@ -47,7 +51,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", required=True, choices=["cryoet", "sct", "cryofib"])
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
-    ap.add_argument("--models-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "models"))
+    ap.add_argument("--models-dir", default=None, help="default: outputs/phase4/{models|critic_models}")
+    ap.add_argument("--critic", action="store_true", help="score with critic models (image + candidate input)")
     ap.add_argument("--output-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
     ap.add_argument("--ensemble-all", action="store_true",
                     help="use all fold models for every sample (external/held-out data)")
@@ -62,6 +67,10 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
     device = torch.device(args.device)
+    if args.models_dir is None:
+        args.models_dir = str(REPO_ROOT / "outputs" / "phase4" / ("critic_models" if args.critic else "models"))
+    if args.critic:
+        args.no_save_prob = True  # one map per candidate would be too large
     out_dir = Path(args.output_dir)
     prob_dir = out_dir / "prob_maps" / args.dataset
     prob_dir.mkdir(parents=True, exist_ok=True)
@@ -96,10 +105,14 @@ def main():
         t0 = time.time()
         fold_i = oof_model.get(str(rec.image_path.resolve()))
         use = [models[fold_i]] if fold_i is not None else models
-        prob = predict_prob(use, load_image_normalized(rec), cfg, device, tta=not args.no_tta)
+        image = load_image_normalized(rec)
         _, preds, gt = load_sample(rec, load_image=False, num_workers=4)
-        prob_t = torch.from_numpy(prob).to(device)
+        prob = None if cfg.critic else predict_prob(use, image, cfg, device, tta=not args.no_tta)
+        prob_t = None if cfg.critic else torch.from_numpy(prob).to(device)
         for cand, mask in preds.items():
+            if cfg.critic:
+                prob_t = torch.from_numpy(
+                    predict_prob(use, image, cfg, device, tta=not args.no_tta, cond_mask=mask)).to(device)
             mask_t = torch.from_numpy(mask).to(device)
             if rec.is_multiclass:
                 sc = score_multiclass_candidate(mask_t, prob_t)
@@ -112,7 +125,7 @@ def main():
                 "candidate": cand, "file": names[(rec.sample_id, cand)],
                 "gt_slot": rec.gt_slot or "", "source": (rec.slot_sources or {}).get(cand, ""),
                 "ref_mode": "oof" if fold_i is not None else f"ensemble{len(use)}",
-                "gt_dice": gd, **sc,
+                "gt_dice": gd, **({k.replace("ref_", "crit_", 1): v for k, v in sc.items()} if cfg.critic else sc),
             })
         if not args.no_save_prob:
             np.savez_compressed(prob_dir / f"{rec.sample_id}.npz", prob_u8=np.round(prob * 255).astype(np.uint8))
@@ -120,7 +133,7 @@ def main():
         print(f"[{n}/{len(records)}] {rec.sample_id} ({rows[-1]['ref_mode']}) {time.time() - t0:.1f}s", flush=True)
 
     df = pd.DataFrame(rows)
-    out_csv = out_dir / f"{args.dataset}_ref_scores.csv"
+    out_csv = out_dir / f"{args.dataset}_{'critic' if cfg.critic else 'ref'}_scores.csv"
     df.to_csv(out_csv, index=False)
     print(f"Wrote {out_csv} ({len(df)} rows) in {time.time() - t_all:.0f}s")
 

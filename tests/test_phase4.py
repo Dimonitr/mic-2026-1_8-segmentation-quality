@@ -185,3 +185,45 @@ class TestTransformsAndModels(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCritic(unittest.TestCase):
+    def test_critic_channels_and_transforms(self):
+        import torch
+
+        from segqual.reference_seg import as_critic, build_train_transforms, critic_input
+
+        c3, c2 = as_critic(CONFIGS["cryoet"]), as_critic(CONFIGS["cryofib"])
+        self.assertEqual((CONFIGS["cryoet"].in_channels, c3.in_channels, c2.in_channels), (1, 2, 6))
+        x = critic_input(torch.rand(2, 1, 8, 8), torch.randint(0, 5, (2, 1, 8, 8)), c2)
+        self.assertEqual(tuple(x.shape), (2, 6, 8, 8))
+        torch.testing.assert_close(x[:, 1:].sum(1), torch.ones(2, 8, 8))
+
+        rng = np.random.default_rng(0)
+        cfg = replace(c3, patch_size=(16, 32, 32), crops_per_item=2)
+        lbl = np.zeros((1, 24, 48, 48), np.uint8)
+        lbl[0, 8:16, 10:30, 10:30] = 1
+        cands = np.stack([lbl[0], np.roll(lbl[0], 2, axis=1), lbl[0]])
+        out = build_train_transforms(cfg)({"image": rng.random((1, 24, 48, 48), dtype=np.float32), "label": lbl, "cands": cands})
+        self.assertEqual(tuple(out[0]["cands"].shape), (3, 16, 32, 32))
+        # Crops of label and of the GT copy inside cands must stay spatially aligned.
+        torch.testing.assert_close(torch.as_tensor(out[0]["cands"][0]).float(), torch.as_tensor(out[0]["label"][0]).float())
+
+    def test_critic_predict_and_checkpoint_roundtrip(self):
+        import torch
+
+        from segqual.reference_seg import as_critic, build_model, load_checkpoint, predict_prob, save_checkpoint
+
+        cfg = replace(as_critic(CONFIGS["cryoet"]), patch_size=(16, 32, 32), sw_batch_size=2)
+        m = build_model(cfg).eval()
+        img = np.random.default_rng(0).random((20, 40, 36), dtype=np.float32)
+        mask = (img > 0.5).astype(np.uint8)
+        p = predict_prob([m], img, cfg, torch.device("cpu"), tta=False, cond_mask=mask)
+        self.assertEqual(p.shape, img.shape)
+        with self.assertRaises(ValueError):
+            predict_prob([m], img, cfg, torch.device("cpu"), tta=False)
+        with tempfile.TemporaryDirectory() as td:
+            save_checkpoint(Path(td) / "f.pt", m, cfg, 0, "V0")
+            m2, cfg2, _ = load_checkpoint(Path(td) / "f.pt", torch.device("cpu"))
+            self.assertTrue(cfg2.critic)
+            np.testing.assert_allclose(predict_prob([m2], img, cfg2, torch.device("cpu"), tta=False, cond_mask=mask), p, atol=1e-5)
