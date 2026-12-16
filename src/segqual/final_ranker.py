@@ -1,7 +1,7 @@
 """Final per-dataset candidate scorers (consensus-free), selected by out-of-fold evaluation.
 
 * sct     : critic soft Dice directly (no fitting; only 2 GT volumes).
-* cryoet  : linear pairwise ranker (fusion.fit_pairwise_ranker) on critic scores + classical
+* cryoet  : linear pairwise ranker (ranking.fit_pairwise_ranker) on critic scores + classical
             single-mask image/shape features, *globally* standardized with training-set
             statistics -> each candidate's score depends only on its own mask and image.
 * cryofib : linear pairwise ranker trained to put the proofread mask first, on features
@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from .fusion import fit_pairwise_ranker, standardize_within_sample
+from .ranking import fit_pairwise_ranker, standardize_within_sample
 
 CRIT = ["crit_soft_dice", "crit_hard_dice", "crit_conf_dice", "crit_fp_frac", "crit_fn_frac", "crit_neg_err_frac"]
 REF_2D = ["ref_soft_dice", "ref_hard_dice", "ref_conf_dice", "ref_neg_err_frac",

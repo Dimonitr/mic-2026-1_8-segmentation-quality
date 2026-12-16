@@ -27,7 +27,7 @@ import pandas as pd  # noqa: E402
 
 from segqual.export import export_rankings  # noqa: E402
 from segqual.final_ranker import SPECS, fit, out_of_fold, predict, save_model  # noqa: E402
-from segqual.fusion import evaluate_scoring_columns  # noqa: E402
+from segqual.ranking import evaluate_scoring_columns  # noqa: E402
 
 KEY = ["dataset", "sample_id", "candidate"]
 COMPARE = ["final_oof", "crit_soft_dice", "ref_soft_dice", "region_texture_r2", "mean_pairwise_dice"]

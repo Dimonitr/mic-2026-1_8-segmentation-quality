@@ -1,4 +1,4 @@
-"""Unit tests for Phase 4: consensus-free reference scoring, folds, exporter, transforms."""
+"""Unit tests for the reference/critic scoring pipeline, folds, final ranker and exporter."""
 
 from __future__ import annotations
 
