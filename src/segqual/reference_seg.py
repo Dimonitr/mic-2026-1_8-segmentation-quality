@@ -45,11 +45,11 @@ class RefConfig:
 
 CONFIGS: Dict[str, RefConfig] = {
     # Anisotropic (missing wedge): flip/rotate only in XY. Vesicles ~20-30 px wide.
-    "cryoet": RefConfig("cryoet", 3, 2, (48, 128, 128), 4, 2, 6000, 1e-3, 8, (1, 2), (1, 2)),
+    "cryoet": RefConfig("cryoet", 3, 2, (64, 160, 160), 4, 4, 4000, 1e-3, 32, (1, 2), (1, 2)),
     # Isotropic X-ray tissue, foreground ~85% of the volume.
-    "sct": RefConfig("sct", 3, 2, (96, 96, 96), 4, 2, 4000, 1e-3, 8, (0, 1, 2), (1, 2)),
+    "sct": RefConfig("sct", 3, 2, (128, 128, 128), 4, 2, 3000, 1e-3, 16, (0, 1, 2), (1, 2)),
     # 2D SEM with a fixed vertical layout (GIS above lamella): horizontal flip only.
-    "cryofib": RefConfig("cryofib", 2, 5, (512, 512), 8, 2, 4000, 5e-4, 4, (1,), None),
+    "cryofib": RefConfig("cryofib", 2, 5, (512, 512), 8, 4, 3000, 1e-3, 4, (1,), None),
 }
 
 

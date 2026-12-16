@@ -16,6 +16,7 @@ import argparse
 import json
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -83,10 +84,11 @@ def train_fold(args, cfg, fold_idx, fold, device):
         scaler.step(opt)
         scaler.update()
         sched.step()
-        running += float(loss)
+        running = running + loss.detach()  # stays on GPU: no per-step host sync
         if step % args.log_every == 0 or step == steps:
-            print(f"  step {step}/{steps} loss {running / args.log_every:.4f} lr {sched.get_last_lr()[0]:.2e} "
-                  f"{(time.time() - t0) / step:.3f}s/step", flush=True)
+            mem = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0.0
+            print(f"  step {step}/{steps} loss {float(running) / args.log_every:.4f} lr {sched.get_last_lr()[0]:.2e} "
+                  f"{(time.time() - t0) / step:.3f}s/step peak_mem {mem:.1f}GiB", flush=True)
             running = 0.0
 
     # Report-only held-out evaluation (never used for selection).
@@ -117,6 +119,10 @@ def main():
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
     ap.add_argument("--models-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "models"))
     ap.add_argument("--steps", type=int, default=0, help="override config steps (e.g. 50 for a smoke test)")
+    ap.add_argument("--patch-size", type=int, nargs="+", default=None, help="override patch size, e.g. 64 192 192")
+    ap.add_argument("--crops-per-item", type=int, default=0, help="override random crops per sampled image/volume")
+    ap.add_argument("--items-per-batch", type=int, default=0, help="override images/volumes per batch")
+    ap.add_argument("--lr", type=float, default=0.0, help="override peak learning rate")
     ap.add_argument("--num-workers", type=int, default=4)
     ap.add_argument("--log-every", type=int, default=100)
     ap.add_argument("--seed", type=int, default=0)
@@ -131,6 +137,14 @@ def main():
     torch.backends.cudnn.benchmark = True
     device = torch.device(args.device)
     cfg = CONFIGS[args.dataset]
+    overrides = {k: v for k, v in {
+        "patch_size": tuple(args.patch_size) if args.patch_size else None,
+        "crops_per_item": args.crops_per_item or None,
+        "items_per_batch": args.items_per_batch or None,
+        "lr": args.lr or None,
+    }.items() if v is not None}
+    cfg = replace(cfg, **overrides)
+    print(f"config: {cfg} | batch = {cfg.items_per_batch * cfg.crops_per_item}", flush=True)
     folds = make_folds(discover_dataset(args.dataset, args.data_root, gt_only=True), args.dataset)
     idxs = range(len(folds)) if args.fold == "all" else [int(args.fold)]
     for i in idxs:
