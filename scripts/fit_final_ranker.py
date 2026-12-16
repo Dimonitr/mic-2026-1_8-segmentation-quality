@@ -46,7 +46,7 @@ def main():
     md = ["# Final scorers — out-of-fold results on the GT subsets", ""]
     for ds in args.datasets:
         spec = SPECS[ds]
-        df = pd.read_csv(sd / f"{ds}_candidate_scores.csv", dtype={"candidate": str})
+        df = pd.read_csv(sd / f"{ds}_candidate_scores.csv", dtype={"candidate": str, "gt_slot": str})
         df["gt_slot"] = df["gt_slot"].fillna("").astype(str)
         base = Path(args.baseline_dir) / f"{ds}_final_rankings.csv"
         if base.is_file():
