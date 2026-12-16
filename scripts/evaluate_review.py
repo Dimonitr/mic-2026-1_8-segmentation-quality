@@ -22,20 +22,12 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
-from scipy import ndimage as ndi  # noqa: E402
 from scipy.stats import spearmanr  # noqa: E402
 
 from segqual.data_loader import discover_dataset, load_sample  # noqa: E402
-from segqual.metrics import compute_spatial_error_metrics  # noqa: E402
+from segqual.stability import spatial_error_eval  # noqa: E402
 
 DEFAULT_DATA_ROOT = REPO_ROOT.parent / "1.8 Datasets"
-
-
-def error_map(mask: np.ndarray, q_u8: np.ndarray, multiclass: bool) -> np.ndarray:
-    q = q_u8.astype(np.float32) / 255.0
-    if multiclass:
-        return 1.0 - np.take_along_axis(q, mask[None].astype(np.int64), axis=0)[0]
-    return np.abs(mask.astype(np.float32) - q)
 
 
 def spatial_eval(ds: str, data_root: Path, maps_dir: Path, z_step: int) -> list:
@@ -48,16 +40,8 @@ def spatial_eval(ds: str, data_root: Path, maps_dir: Path, z_step: int) -> list:
         _, preds, gt = load_sample(rec)
         maps = np.load(f)
         for cand, mask in preds.items():
-            q = maps[cand]
-            if mask.ndim == 3:  # subsample slices to stay light on the login node
-                mask, q, g = mask[::z_step], q[:, ::z_step] if rec.is_multiclass else q[::z_step], gt[::z_step]
-            else:
-                g = gt
-            err = error_map(mask, q, rec.is_multiclass)
-            roi = None
-            if not rec.is_multiclass:
-                roi = ndi.binary_dilation((mask > 0) | (q > 127), iterations=3)
-            m = compute_spatial_error_metrics(err, (mask != g), roi_mask=roi)
+            q = maps[cand].astype(np.float32) / 255.0
+            m = spatial_error_eval(mask, q, gt, rec.is_multiclass, z_step=z_step)
             rows.append({"dataset": ds, "sample_id": rec.sample_id, "candidate": cand,
                          "source": (rec.slot_sources or {}).get(cand, ""), **m})
         del preds, gt, maps
