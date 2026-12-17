@@ -359,12 +359,20 @@ def _missing(paths):
     return bool(miss)
 
 
+def _rgba(color, alpha):
+    rgba = np.zeros(alpha.shape + (4,), np.float32)
+    rgba[..., :3] = np.array(_hex(color)) / 255.0
+    rgba[..., 3] = np.clip(alpha, 0, 1) * 0.95
+    return rgba
+
+
 def gallery_cryofib(out, data_root, sd, **_):
-    """Four images across the review queue: first choice, lowest-ranked mask, its critic error, true error."""
+    """Four images from the top fifth of the review queue: first choice, lowest-ranked mask, its critic error,
+    true error (the top fifth holds 65% of all candidate error, so the errors are visible)."""
     from matplotlib.colors import ListedColormap
     q = pd.read_csv(sd / "cryofib_review_queue.csv").sort_values("review_rank")
     n = len(q)
-    picks = q.iloc[[0, n // 4, n // 2, n - 1]]
+    picks = q.iloc[[0, n // 20, n // 10, n // 6]]
     if _missing([sd / "critic_maps" / "cryofib" / f"{s}.npz" for s in picks.sample_id]):
         return
     df = _load_scores(sd, "cryofib")
@@ -386,15 +394,15 @@ def gallery_cryofib(out, data_root, sd, **_):
         axes[0, col].set_title(f"{sid} · review rank {int(row.review_rank)}/{n}\nranked 1st: {src}",
                                loc="left", fontsize=10)
         axes[1, col].imshow(img, cmap="gray")
-        axes[1, col].imshow(np.ma.masked_less(est, 0.15), cmap=SEQ, vmin=0, vmax=1, alpha=0.85)
+        axes[1, col].imshow(_rgba(AQUA, np.where(est > 0.15, est, 0)))
         axes[1, col].set_title(f"Ranked last ({last.source}, Dice {last.gt_dice:.2f}):\ncritic error estimate, no GT",
                                loc="left", fontsize=10)
         axes[2, col].imshow(img, cmap="gray")
-        axes[2, col].imshow(np.ma.masked_equal((m2 != gt).astype(float), 0), cmap=SEQ, vmin=0, vmax=1, alpha=0.85)
+        axes[2, col].imshow(_rgba(AQUA, (m2 != gt).astype(np.float32)))
         axes[2, col].set_title("True error of that mask", loc="left", fontsize=10)
     _clean(axes)
-    fig.text(0.125, 0.06, "Columns: images from the top, upper quarter, middle and bottom of the Cryo-FIB review queue "
-             "(out-of-fold models).", fontsize=9.5, color=TEXT2)
+    fig.text(0.125, 0.06, "Four images from the top fifth of the Cryo-FIB review queue, which holds 65% of all "
+             "candidate error. Aqua = error. Out-of-fold models.", fontsize=9.5, color=TEXT2)
     fig.savefig(out / "gallery_cryofib.png")
     plt.close(fig)
 

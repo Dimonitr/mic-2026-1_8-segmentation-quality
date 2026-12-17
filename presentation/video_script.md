@@ -74,13 +74,13 @@ Numbers are the leak-free out-of-fold results (lamella-grouped Cryo-FIB folds). 
 
 **On slide**
 - Visual: `../report_figures/fig3_cryoet_error_maps.png`
-- Error map vs true error, over all labelled candidates. AUROC: Cryo-ET 0.98 · sCT 0.97 · Cryo-FIB **0.99** (AP 0.45)
+- Error map vs true error, over all labelled candidates. AUROC: Cryo-ET 0.98 · sCT 0.97 · Cryo-FIB: AP **0.45** (twice a trivial boundary map, 0.22)
 - Same Dice, opposite damage: eroded rims vs dilated halos
 
 **Narration (48 words)**
 > A score alone is not enough for an expert, so the critic also shows where a mask is wrong. These
 > two vesicle masks have the same Dice but opposite damage: missing rims and added halos. The
-> estimated error map matches the true error, with AUROC of 0.97 to 0.99.
+> estimated error map matches the true error, with an area under the ROC curve of 0.98 in 3D.
 
 ---
 
