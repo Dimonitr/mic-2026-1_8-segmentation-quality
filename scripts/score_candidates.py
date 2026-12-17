@@ -56,6 +56,7 @@ def main():
     ap.add_argument("--save-ref-prob", action="store_true", help="save reference probability maps (uint8 npz)")
     ap.add_argument("--save-critic-maps", nargs="*", default=[], help="sample ids whose critic maps to save")
     ap.add_argument("--limit", type=int, default=0, help="first N samples only (smoke test)")
+    ap.add_argument("--ids", nargs="*", default=[], help="score only these sample ids (e.g. to save their maps)")
     ap.add_argument("--device", default="cuda")
     args = ap.parse_args()
     if args.export_dir and not args.apply_ranker:
@@ -76,6 +77,8 @@ def main():
         ref.enable_out_of_fold(records, args.dataset)
         crit.enable_out_of_fold(records, args.dataset)
     names = candidate_file_names(records)
+    if args.ids:
+        records = [r for r in records if r.sample_id in set(args.ids)]
     if args.limit:
         records = records[: args.limit]
     print(f"{args.dataset}: {len(records)} samples | ref folds {ref.fold_keys} | critic folds {crit.fold_keys}", flush=True)
