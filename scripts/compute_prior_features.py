@@ -63,7 +63,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", required=True, choices=["cryoet", "sct", "cryofib"])
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
-    ap.add_argument("--output-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "features"))
+    ap.add_argument("--output-dir", default=str(REPO_ROOT / "outputs" / "results" / "features"))
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args()

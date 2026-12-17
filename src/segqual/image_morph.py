@@ -1,4 +1,4 @@
-"""Phase 2 raw image-to-mask alignment and 2D/3D morphological/topological quality signals.
+"""Raw image-to-mask alignment and 2D/3D morphological/topological quality signals.
 
 Strictly unsupervised: never accesses ground truth or candidate source metadata.
 All returned metrics are oriented so that HIGHER values indicate BETTER predicted quality.

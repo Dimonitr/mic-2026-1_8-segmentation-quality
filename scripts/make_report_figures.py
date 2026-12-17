@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Render the REPORT.md figures from outputs/phase4 (CPU, lightweight; static PNG, light mode).
+"""Render the REPORT.md figures from outputs/results (CPU, lightweight; static PNG, light mode).
 
 Palette (reference categorical slots, fixed order): final ranker = blue, critic = orange,
 reference = aqua; the multi-candidate consensus baseline is neutral grey + hatched (reference only).
@@ -305,7 +305,7 @@ def fig_triage(sd: Path, out: Path) -> None:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
+    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "results"))
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
     ap.add_argument("--out-dir", default=str(REPO_ROOT / "report_figures"))
     ap.add_argument("--dpi", type=int, default=130, help="e.g. 200 for slides")

@@ -19,9 +19,9 @@ Reported:
 Shape priors are refit for every (outer, inner) split: a row's prior never contains the held-out
 GT or its own GT (shape_prior.PriorContext).
 
-Inputs: outputs/phase4/<ds>_candidate_scores.csv, outputs/phase4/features/<ds>_intensity.csv,
-        outputs/phase4/features/<ds>_shape_stats.pkl
-Output: outputs/phase4/features/ablation_<ds>.md
+Inputs: outputs/results/<ds>_candidate_scores.csv, outputs/results/features/<ds>_intensity.csv,
+        outputs/results/features/<ds>_shape_stats.pkl
+Output: outputs/results/features/ablation_<ds>.md
 """
 
 from __future__ import annotations
@@ -101,8 +101,8 @@ def nested(gt: pd.DataFrame, ds: str, var: dict, ctx) -> tuple:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--datasets", nargs="+", default=["cryoet", "cryofib", "sct"])
-    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
-    ap.add_argument("--features-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "features"))
+    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "results"))
+    ap.add_argument("--features-dir", default=str(REPO_ROOT / "outputs" / "results" / "features"))
     args = ap.parse_args()
     sd, fd = Path(args.scores_dir), Path(args.features_dir)
 

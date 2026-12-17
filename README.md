@@ -16,9 +16,9 @@ because the same lamella was imaged in several batches):
 a **reference segmenter** (image → segmentation) and a **critic** (image + candidate → corrected
 segmentation). A candidate is scored by its agreement with both, plus training-free features
 (classical image/shape features, how well the mask labels explain the image intensities, and how
-plausible its shapes are compared with the training GT), and a small linear ranker (fit on the same held-out folds) turns these into one score.
-The critic's output also gives a per-voxel error map, and the mean estimated error of an ROI's
-candidates gives its review priority.
+plausible its shapes are compared with the training GT). A small linear ranker, fit on the same
+held-out folds, turns these into one score. The critic's output also gives a per-voxel error map,
+and the mean estimated error of an ROI's candidates gives its review priority.
 
 ## Repository layout
 
@@ -34,11 +34,13 @@ src/segqual/
   final_ranker.py    final per-dataset scorers (pairwise ranker / critic Dice)
   ranking.py         within-sample standardisation, pairwise ranker, ranking metrics
   export.py          challenge CSVs ("file" column only, best -> worst per ROI)
-  metrics.py         Dice, ranking and spatial-error metrics
+  metrics.py         Dice, ranking and spatial-error metrics (+ consensus reference, comparison only)
+  stability.py       augmentation consistency and error-map evaluation helpers
 scripts/
   train_reference.py     train one fold (or all) of the reference segmenter or, with --critic, the critic
   score_candidates.py    score all candidates of a dataset (also: ranking-only mode for new data)
   compute_prior_features.py  intensity-fit features and shape statistics (CPU)
+  compute_consensus_reference.py  mean pairwise Dice between candidates (comparison only, CPU)
   fit_final_ranker.py    out-of-fold evaluation, final fit, export of the ranking CSVs
   apply_final_ranker.py  rank new data with the fitted scorers
   ablate_priors.py       feature-set ablation with nested selection
@@ -47,9 +49,13 @@ scripts/
   assess_stability.py    augmentation-consistency check + error maps on all GT candidates (GPU)
   evaluate_stability.py  analysis of the above (CPU)
   make_report_figures.py figures in report_figures/
-  run_phase4.sbatch      the full pipeline as one sequential SLURM job
+  make_slide_figures.py  extra figures for the video slides
+  run_pipeline.sbatch    the full pipeline as one sequential SLURM job
+splits/                  Cryo-FIB lamella groups and folds
 models/final_rankers/    fitted final scorers (JSON) + GT shape statistics for the priors
 submission/final/        submitted rankings: <dataset>_ranking.csv and <dataset>/<ROI>.csv
+submission/*.md          evaluation tables (ranking, error maps / review, stability, feature ablation)
+presentation/            video slides, narration script, slide figures
 ```
 
 ## Environment
@@ -75,20 +81,20 @@ passed as `--data-root` (default: `../1.8 Datasets`):
 Download the trained checkpoints (reference + critic networks, all folds) from the
 [v1.0 release](https://github.com/Dimonitr/mic-2026-1_8-segmentation-quality/releases/tag/v1.0)
 (one archive per dataset: Cryo-ET 0.5 GB, sCT 0.2 GB, Cryo-FIB 1.4 GB) and unpack them into
-`outputs/phase4/`:
+`outputs/results/`:
 
 ```bash
-mkdir -p outputs/phase4
+mkdir -p outputs/results
 for ds in cryoet sct cryofib; do
   curl -L -o checkpoints_$ds.tar \
     https://github.com/Dimonitr/mic-2026-1_8-segmentation-quality/releases/download/v1.0/checkpoints_$ds.tar
 done
 curl -LO https://github.com/Dimonitr/mic-2026-1_8-segmentation-quality/releases/download/v1.0/SHA256SUMS
 sha256sum -c SHA256SUMS
-for ds in cryoet sct cryofib; do tar -xf checkpoints_$ds.tar -C outputs/phase4; done
+for ds in cryoet sct cryofib; do tar -xf checkpoints_$ds.tar -C outputs/results; done
 ```
 
-This gives `outputs/phase4/models/<dataset>/fold*.pt` and `outputs/phase4/critic_models/<dataset>/fold*.pt`
+This gives `outputs/results/models/<dataset>/fold*.pt` and `outputs/results/critic_models/<dataset>/fold*.pt`
 (Cryo-FIB: the lamella-grouped folds). The fitted final scorers are already in `models/final_rankers/`.
 A GPU is recommended (CPU works, slowly).
 
@@ -118,6 +124,7 @@ the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and on
    independent, so they can run concurrently on one large GPU:
 
    ```bash
+   mkdir -p out
    export OMP_NUM_THREADS=1
    for ds_folds in "cryofib 7" "cryoet 5" "sct 2"; do set -- $ds_folds
      for k in $(seq 0 $(($2 - 1))); do
@@ -141,10 +148,14 @@ the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and on
    for ds in cryofib cryoet sct; do OMP_NUM_THREADS=5 python -u scripts/score_candidates.py --dataset $ds > out/score_$ds.log 2>&1 & done; wait
    ```
 
-3. **Training-free features** (CPU, ~10–30 min per dataset with 16 cores):
+3. **Training-free features** (CPU, ~10–30 min per dataset with 16 cores), and the consensus
+   score that the evaluation tables show as a reference point only (CPU, ~1 min per dataset):
 
    ```bash
-   for ds in cryofib cryoet sct; do python -u scripts/compute_prior_features.py --dataset $ds --workers 16; done
+   for ds in cryofib cryoet sct; do
+     python -u scripts/compute_prior_features.py --dataset $ds --workers 16
+     python -u scripts/compute_consensus_reference.py --dataset $ds
+   done
    ```
 
 4. **Fit, evaluate, export** (CPU, seconds to minutes):
@@ -156,7 +167,7 @@ the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and on
    python scripts/make_report_figures.py
    ```
 
-`sbatch scripts/run_phase4.sbatch all` runs steps 1–4 sequentially in a single job.
+`sbatch scripts/run_pipeline.sbatch all` runs steps 1–4 sequentially in a single job.
 
 5. **Optional: augmentation-consistency check and error maps on every GT candidate** (GPU, ~5 min):
 
