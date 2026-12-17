@@ -187,8 +187,9 @@ estimates are 0.804 and 0.792.
 **Figure 4.** A Cryo-FIB image where consensus picks an ML mask (label D, Dice 0.855) because the
 models share the same mistake, while our scorer picks the proofread mask (label B, which is the
 ground truth here). Rows: masks, critic-estimated error (no GT), and true error against the
-proofread mask. The critic estimates almost no error for B and localises D's errors along the
-bottom and right edge of the lamella and the stray patch at the top right, matching the true error.
+proofread mask. The critic estimates almost no error for B. For D it finds the error along the
+right edge of the lamella and the stray lamella patch at the top right, but marks D's largest
+error, the band where the platinum (GIS) layer meets the lamella, only faintly.
 
 ### 3.3 Which ROIs to review first
 
