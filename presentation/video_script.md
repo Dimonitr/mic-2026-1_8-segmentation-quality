@@ -1,7 +1,7 @@
 # Video: Challenge 1.8, segmentation quality without ground truth (2.5 min)
 
 Seven slides, about 365 spoken words (about 150 words per minute).
-Numbers are the leak-free out-of-fold results (lamella-grouped Cryo-FIB folds). **[link]** and team names are still to fill in.
+Numbers are the leak-free out-of-fold results (lamella-grouped Cryo-FIB folds). Team: Dmytro Fedorenko (McGill University) · Ekaterina Sedykh (University of Bern).
 
 ---
 
@@ -104,7 +104,7 @@ Numbers are the leak-free out-of-fold results (lamella-grouped Cryo-FIB folds). 
 - Visual: `figures/slide_leakage.png`
 - Found: the same physical lamella is imaged in several batches, so batch-wise validation was optimistic
 - Fixed: folds now hold out whole lamella groups; models retrained; numbers above are leak-free
-- Limitations: 5 + 2 labelled 3D volumes · Code + run instructions: **[link]**
+- Limitations: 5 + 2 labelled 3D volumes · Code + run instructions: https://github.com/Dimonitr/mic-2026-1_8-segmentation-quality
 
 **Narration (44 words)**
 > One lesson. The same physical lamella appears in several Cryo-FIB batches, so batch-wise

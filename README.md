@@ -1,5 +1,7 @@
 # MIC Hackathon 2026 — Challenge 1.8: Segmentation Quality Assessment Without Ground Truth
 
+Dmytro Fedorenko (McGill University), Ekaterina Sedykh (University of Bern)
+
 Rank candidate segmentations, map where they are likely wrong, and prioritise expert review —
 without ground truth at inference time and **without comparing candidates with each other**.
 Each candidate is judged from the image and that one mask.
