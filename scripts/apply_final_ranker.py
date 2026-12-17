@@ -50,7 +50,11 @@ def main():
         if any(f in ctx.features for f in feats):
             df = ctx.add(df)
     df["final_score"] = predict(df, model)
-    df.to_csv(sd / f"{ds}_final_scores.csv", index=False)
+    target = sd / f"{ds}_final_scores.csv"
+    if target.is_file() and "final_oof" in pd.read_csv(target, nrows=1).columns:
+        raise SystemExit(f"{target} holds the training results (from fit_final_ranker.py); "
+                         "point --scores-dir at a directory for the new data instead")
+    df.to_csv(target, index=False)
     w = export_rankings(df, "final_score", ds, args.export_dir)
     print(f"{ds}: {len(df)} candidates, {df['sample_id'].nunique()} ROIs -> {w['combined']}")
 

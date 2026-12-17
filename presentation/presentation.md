@@ -4,6 +4,126 @@ This file is for whoever builds the deck (Claude Code on a local machine with No
 and LibreOffice). It holds everything needed; the cluster workspace where the project was done is
 not reachable from there.
 
+## 0. Update (Dec 18): new narrative, new visuals — read this first
+
+This section **supersedes Section 4** (slide plan) where they differ. Sections 5–8 still apply.
+The local draft deck (16 slides, dark title, teal accent) is the starting point: keep its visual
+design, restructure it to the story below, and add the new visuals.
+
+### 0.1 Story arc (three steps, each answering the limit of the previous one)
+
+1. **Explainable priors first.** Intensity fit (mutual information between mask labels and image
+   intensity) and shape priors (vesicle size/shape, lamella layout) need no training and give a
+   reason an expert can check. On Cryo-FIB they already put the proofread mask first in 54% (intensity
+   fit alone; all training-free features together: 64%, as good as the final scorer). On Cryo-ET they
+   rank poorly (Spearman 0.41 vs 0.82 final) and they cannot say *where* a mask is wrong.
+2. **A reference segmenter.** We have no access to the models that made the candidates, but they are
+   ML models with the usual pitfalls, so we trained our own small U-Net per dataset as a stand-in.
+   Our hypothesis: where it is unsure, the other models are likely to fail too. **We tested this and
+   it holds only weakly** (uncertainty AUROC 0.65 Cryo-ET, 0.51 sCT). What does work is its
+   *disagreement* with a candidate (AUROC 0.95). The reference is replaceable: a lab can plug in its
+   own production model.
+3. **A critic.** Spotting an error given the image and a mask is easier than segmenting from scratch,
+   and it is exactly what this challenge asks. The critic sees image + one candidate, is trained on
+   the labelled candidates, and returns a corrected mask: a Dice estimate and an error map for the
+   expert (AUROC 0.97–0.99; Cryo-ET average precision 0.87 vs 0.56 for the reference's disagreement).
+
+Say the result of step 2 plainly: "we expected X, measured Y, and that is why the critic exists".
+This is a stronger story for scientific judges than an untested claim.
+
+### 0.2 Slide plan (10 slides, ~2:50) with narration (speaker notes, verbatim)
+
+| # | Slide | Visual | Time |
+|---|---|---|---|
+| 1 | Which segmentation can I trust? | existing title slide (3 modalities) | 0:00–0:10 |
+| 2 | Few annotations, unknown models | dataset cards + `flythrough_sct.gif` or the damage examples | 0:10–0:30 |
+| 3 | Step 1: explainable priors | `explainers/mi_concept.png` + `explainers/layout_prior_cryofib.png` (or `vesicle_prior_cryoet.png`) | 0:30–0:55 |
+| 4 | Step 2: a reference model as a stand-in | `explainers/reference_maps_cryoet.png` | 0:55–1:20 |
+| 5 | Step 3: the critic | `explainers/flythrough_cryoet.gif` | 1:20–1:45 |
+| 6 | Ranking results | stat callouts 0.82 · 2/2 · 64% (voting 27%) | 1:45–2:05 |
+| 7 | Error maps on more examples | `explainers/gallery_cryofib.png` / `gallery_cryoet.png` if present, else `flythrough_sct.gif` | 2:05–2:20 |
+| 8 | What to review first | Cryo-FIB queue curve (65% in top 20%) + WL006 | 2:20–2:35 |
+| 9 | Honest evaluation | leak (0.957 vs 0.833) + limits | 2:35–2:47 |
+| 10 | Summary / code link | existing closing slide | 2:47–2:52 |
+
+1. > Several pipelines segment the same image. Which result can you trust, and where is it wrong?
+   > We had only a few proofread annotations, and no access to the models that made the masks.
+2. > Three datasets: vesicles in cryo-electron tomograms, placenta tissue in synchrotron CT, and
+   > the layout of cryo-FIB lamellae. Each image has four to ten candidate masks. In 3D we had five
+   > and two labelled volumes. Letting the candidates vote fails when models share a mistake.
+3. > We started with what needs no training. A good mask cuts the image where its intensity changes,
+   > and its objects look like those in the labelled masks: vesicles of the right size, lamella
+   > layers in the right order. On Cryo-FIB, intensity fit alone finds the proofread mask in over
+   > half of the images. But in 3D these priors rank poorly, and they cannot show where a mask is wrong.
+4. > We had no access to the models behind the candidates, but they are machine-learning models with
+   > the usual pitfalls. So we trained our own small reference network per dataset as a stand-in,
+   > expecting its uncertain regions to be where the others fail. We measured it: uncertainty alone
+   > is a weak pointer. What works is where the reference disagrees with a candidate. Anyone can
+   > swap in their own production model here.
+5. > The last step is a critic. Checking a mask against the image is easier than segmenting from
+   > scratch, and it is exactly the task. The critic sees the image and one candidate and predicts
+   > the corrected mask. That gives a quality estimate and a map of likely errors, here through the
+   > whole tomogram, with an area under the ROC curve of 0.98.
+6. > Combined in a small ranker, measured only on held-out data: rank correlation 0.82 on cryo-ET,
+   > the best mask first in both labelled CT volumes, and the human-proofread mask first in 64
+   > percent of cryo-FIB images, where voting manages 27.
+7. > The error maps hold up across images and datasets, which is what lets an expert go straight to
+   > the problem regions.
+8. > They also give a review queue: the top fifth of the cryo-FIB queue holds 65 percent of all
+   > errors, and in CT the volume where eight of ten pipelines failed comes first.
+9. > One lesson: the same lamella appears in several cryo-FIB batches, which inflated our first
+   > validation. We regrouped the folds by lamella and retrained, so every number here is leak-free.
+   > With only seven labelled 3D volumes, the hidden test set is the real check.
+10. > Code, models and instructions are on GitHub. Thank you.
+
+About 400 words. If it runs long, shorten slide 7 first, then slide 2.
+
+### 0.3 New visuals (all in `presentation/figures/explainers/`, made by `scripts/make_explainer_figures.py`)
+
+| File | Shows | Notes |
+|---|---|---|
+| `mi_concept.png` | Too small / right / too big mask on a synthetic vesicle; mirrored inside/outside histograms; MI 0.15 / 0.66 / 0.35 bits | Label it "illustration" on the slide |
+| `mi_real_cryoet.png` | Same on a real Cryo-ET crop: eroded 0.08, GT 0.13, dilated 0.08 bits | Real data; crop-level numbers |
+| `vesicle_prior_cryoet.png` | Diameter histograms of eroded/dilated candidates vs training GT; distance to the prior | Honest twist: this tomogram's own GT (3.26 px) is farther from the prior than the eroded mask (1.90 px); dilated 5.56 px |
+| `layout_prior_cryofib.png` | Cryo-FIB ML mask (img_0136 A, Dice 0.72) putting vacuum at the top; vertical class profiles vs training GT | Good "reason an expert can check" example |
+| `reference_maps_cryoet.png` | Candidate · reference uncertainty (AUROC 0.65) · reference disagreement (0.95) · critic (0.98) · true error | The evidence for step 2 → step 3 |
+| `flythrough_cryoet.gif` | Z fly-through of CryoET024, eroded candidate: outlines, reference uncertainty overlay, critic error, true error (54 frames) | 8 MB; PowerPoint plays GIFs in slideshow |
+| `flythrough_sct.gif` | Same for the lowest-ranked sCT candidate of WL011 (cut-out tissue blocks) | 8 MB |
+| `gallery_cryofib.png`, `gallery_cryoet.png` | Several images per dataset: first choice, lowest-ranked mask, critic error, true error | Only present after the GPU step has been run on the cluster; skip if missing |
+
+### 0.4 Caveats to respect in the wording
+
+- **The critic does not use the reference network and is not trained on its errors.** It is trained
+  on the real candidates of the labelled samples (plus the GT itself in 3D). Do not say it was "tuned
+  on our model's mistakes". (Training a critic on a reference model's own errors, for settings with
+  no labelled candidates, is a fair *future-work* idea, not something we did.)
+- **Reference uncertainty is a weak error pointer in 3D** (0.65 / 0.51). In 3D most candidate errors
+  are synthetic damage (erosion, dilation, cut-out blocks, specks) that does not follow image
+  difficulty. Present it as a tested hypothesis, not as the mechanism.
+- **Shared pitfalls cut both ways.** A reference that shares the candidates' biases rewards their
+  shared mistakes, like voting: on Cryo-FIB, agreement with the reference finds the proofread mask
+  in only 17% (chance 25%), the critic alone in 19%. The priors and the ranker fix this.
+- **Swapping in your own model**: possible, but the small ranker must be refit on a few labelled
+  samples, and if that model produced one of the candidates, agreement with it will favour that
+  candidate.
+- **"Priors are insufficient"** is true for Cryo-ET and for locating errors, not for Cryo-FIB
+  ranking, where training-free features alone match the final scorer (Top-1 0.645 vs 0.639).
+- **"Few annotations"**: 5 and 2 volumes in 3D; Cryo-FIB has 169 proofread images.
+- Keep consensus as the *reference* comparison (64% vs 27%); it is a strong, legitimate result.
+
+### 0.5 Fixes for the current local draft
+
+- Slide 7 still says "we tried DINOv2". Remove it (the repository no longer mentions it); justify
+  the U-Net with "small structures, modality-specific statistics, trained on the data provided".
+- The leak / honest-evaluation slide is missing; add it back (slide 9 above).
+- The voting comparison (64% vs 27%) disappeared; put it back on the ranking slide.
+- 16 slides is about 10 s per slide; aim for ~10 slides as above.
+- Slide 5, Cryo-FIB list: "Flags objects that are: class area fractions…" does not read; use
+  "Checks: class area fractions, which classes touch, vertical class order, fragments, cracks
+  outside the lamella".
+- Slide 6 bar chart is fine; add the Cryo-ET contrast (training-free 0.41 vs final 0.82) as the
+  reason for step 2.
+
 ## 1. Task
 
 Build a redesigned PowerPoint deck for a **2–3 minute recorded video** about our MIC Hackathon 2026
@@ -17,8 +137,7 @@ entry for **Challenge 1.8: segmentation quality assessment without ground truth*
   from Section 4.
 - Run the pptx skill's QA: `slide_text.py`, `validate.py`, render to images and inspect every slide.
 - Work on a branch, commit, merge into `main` only after QA passes (`main` must stay stable).
-- **Deadline: Thursday 2026-12-17, 11:59 PM EST.** Prefer a clean, finished deck over an ambitious
-  unfinished one.
+- Prefer a clean, finished deck over an ambitious unfinished one.
 
 The current deck has the right content but looks plain: one figure per slide plus bullets, white
 background, grey footer. Keep the story and numbers; redesign the presentation.

@@ -27,7 +27,7 @@ Two rules shaped the method:
 damaged copies of the GT. Many are strict subsets (precision exactly 1.0: eroded masks or masks with
 regions cut out), others strict supersets (recall exactly 1.0: dilated), some have thousands of
 added one-voxel specks, and sCT candidates miss whole square or circular blocks of tissue
-(Figure 6). The errors are mostly *missing or extra regions*, not shifted boundaries.
+(Figure 9). The errors are mostly *missing or extra regions*, not shifted boundaries.
 
 ## 2. Method
 
@@ -50,6 +50,24 @@ On held-out data the reference reaches Dice 0.93/0.94 on sCT, 0.88 on Cryo-FIB (
 tomogram). That is good enough to rank sCT candidates, but on Cryo-ET and Cryo-FIB the candidates
 themselves are *more* accurate than the reference (Dice 0.80–0.90 and 0.93–0.97), so it cannot
 tell them apart reliably.
+
+**Is the reference's uncertainty a map of hard regions?** One reason to have a reference network is
+that candidates from unknown ML models should fail where any model struggles, so the reference's
+low-confidence regions could point to their errors. We tested this on every 3D GT candidate with the
+protocol of Section 3.2 (`scripts/evaluate_reference_uncertainty.py`). The reference's uncertainty
+(1 − |2p − 1|) points to candidate errors only weakly: AUROC 0.65 on Cryo-ET and 0.51 on sCT. Its
+*disagreement* with the candidate does much better (0.95 on both), and the critic better still
+(0.98 / 0.97, with far higher average precision: 0.87 vs 0.56 on Cryo-ET). Most 3D candidate errors
+are synthetic damage (erosion, dilation, cut-out blocks, specks) that does not follow image
+difficulty, which limits this test; the Cryo-FIB candidates are real model outputs and the better
+test of the idea. In our pipeline the reference therefore serves as an independent opinion of what
+the image shows, not as an uncertainty estimate.
+
+![Reference uncertainty, disagreement and critic](presentation/figures/explainers/reference_maps_cryoet.png)
+
+**Figure 2.** One slice of an eroded Cryo-ET candidate. The reference's uncertainty marks the rims
+of every vesicle, wrong or not; its disagreement with the candidate and, more sharply, the critic's
+estimate mark the rims this candidate misses. AUROC: mean over all 40 labelled Cryo-ET candidates.
 
 ### 2.2 Critic
 
@@ -81,6 +99,24 @@ features that need no training and can be read directly:
   class profile and the number of connected components per class from the GT layout, tiny
   fragments, and cracks lying outside the lamella. The prior statistics are refit for every
   held-out fold, so a sample is never compared with its own GT or with GT from its fold.
+
+![Intensity fit, concept](presentation/figures/explainers/mi_concept.png)
+![Intensity fit, real Cryo-ET crop](presentation/figures/explainers/mi_real_cryoet.png)
+
+**Figure 3.** Intensity fit. Top: on a synthetic vesicle, a mask that is too small or too big mixes
+the dark and bright intensity populations and has lower mutual information (MI) between label and
+intensity. Bottom: the same measurement on a real Cryo-ET crop; the GT has the highest MI, but on
+whole tomograms the differences are much smaller, which is why this feature helps on Cryo-FIB and
+not on Cryo-ET.
+
+![Vesicle shape prior](presentation/figures/explainers/vesicle_prior_cryoet.png)
+![Lamella layout prior](presentation/figures/explainers/layout_prior_cryofib.png)
+
+**Figure 4.** Shape priors. Top: in-plane vesicle diameters of an eroded and a dilated Cryo-ET
+candidate against the GT of the other four tomograms; the dilated mask is far from the prior, but
+this tomogram's own GT is farther from it than the eroded mask, a reminder that a prior fit on four
+tomograms is fragile. Bottom: an ML mask for a Cryo-FIB image puts vacuum at the top of the image,
+where the training masks have lamella; the layout prior flags it.
 
 | Dataset | Final scorer | Features |
 |---|---|---|
@@ -164,7 +200,7 @@ Top-1 0.54).
 
 ![Critic-estimated vs true Dice](report_figures/fig2_critic_calibration.png)
 
-**Figure 2.** The critic's estimated Dice is also a usable absolute quality estimate (Pearson
+**Figure 5.** The critic's estimated Dice is also a usable absolute quality estimate (Pearson
 r = 0.83, 0.92 and 0.76 for Cryo-ET, sCT and Cryo-FIB), which is what the review queue in Section 3.3 builds on.
 
 ### 3.2 Where a candidate is wrong
@@ -179,14 +215,14 @@ AUROC is flattered by easy background and AP is the more telling number.
 
 ![Cryo-ET error maps](report_figures/fig3_cryoet_error_maps.png)
 
-**Figure 3.** Two Cryo-ET candidates with the same true Dice (0.804) and opposite damage. The
+**Figure 6.** Two Cryo-ET candidates with the same true Dice (0.804) and opposite damage. The
 eroded candidate (top) misses vesicle rims; the dilated candidate (bottom) adds a halo and false
 blobs. The critic's error map (middle) matches the true error (right) in both cases, and its Dice
 estimates are 0.804 and 0.792.
 
 ![Cryo-FIB case](report_figures/fig4_cryofib_case.png)
 
-**Figure 4.** A Cryo-FIB image where consensus picks an ML mask (label D, Dice 0.855) because the
+**Figure 7.** A Cryo-FIB image where consensus picks an ML mask (label D, Dice 0.855) because the
 models share the same mistake, while our scorer picks the proofread mask (label B, which is the
 ground truth here). Rows: masks, critic-estimated error (no GT), and true error against the
 proofread mask. The critic estimates almost no error for B. For D it finds the error along the
@@ -203,13 +239,13 @@ am given?".
 
 ![Review queues](report_figures/fig5_review_queue.png)
 
-**Figure 5.** Left: on Cryo-FIB, reviewing the top 20% of images by priority finds **65% of all
+**Figure 8.** Left: on Cryo-FIB, reviewing the top 20% of images by priority finds **65% of all
 candidate error** (perfect ordering: 72%, random: 20%); priority and true error correlate at
 Spearman 0.81. Right: on sCT the two highest priorities are WL006 and WL007.
 
 ![sCT normal vs outlier](report_figures/fig6_sct_normal_vs_outlier.png)
 
-**Figure 6.** Top: WL011, a GT volume, showing its lowest-ranked candidate. The critic's
+**Figure 9.** Top: WL011, a GT volume, showing its lowest-ranked candidate. The critic's
 error map (no GT) recovers the square and circular blocks missing from this candidate, as the true
 error map confirms. Bottom: WL006 (no GT), the top review priority. The reference network sees tissue
 almost everywhere. Two candidates agree (estimated Dice 0.94 and 0.93, ranked first and second),

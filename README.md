@@ -46,10 +46,12 @@ scripts/
   ablate_priors.py       feature-set ablation with nested selection
   make_cryofib_groups.py detect repeated Cryo-FIB lamellae and build the folds (output is tracked)
   evaluate_review.py     error-map evaluation and review queues
+  evaluate_reference_uncertainty.py  does the reference's uncertainty point to candidate errors? (CPU)
   assess_stability.py    augmentation-consistency check + error maps on all GT candidates (GPU)
   evaluate_stability.py  analysis of the above (CPU)
   make_report_figures.py figures in report_figures/
   make_slide_figures.py  extra figures for the video slides
+  make_explainer_figures.py  intensity-fit / shape-prior illustrations, galleries, fly-through GIFs
   run_pipeline.sbatch    the full pipeline as one sequential SLURM job
 splits/                  Cryo-FIB lamella groups and folds
 models/final_rankers/    fitted final scorers (JSON) + GT shape statistics for the priors
