@@ -96,12 +96,24 @@ def predict(df: pd.DataFrame, model: dict) -> pd.Series:
     if spec.kind == "column":
         return df[spec.column].astype(float)
     feats = model["features"]
+    missing = [f for f in feats if f not in df.columns]
+    if missing:
+        raise KeyError(f"Model needs features missing from the table: {missing}. Intensity-fit / shape-prior "
+                       "features come from scripts/compute_prior_features.py; use scripts/apply_final_ranker.py.")
     x = _design(df, feats, spec, model["stats"])
     return pd.Series(x.to_numpy() @ np.array([model["weights"][c] for c in feats]), index=df.index)
 
 
-def out_of_fold(df: pd.DataFrame, spec: FinalSpec) -> pd.Series:
-    """Leave-one-group-out predictions on GT rows (NaN elsewhere)."""
+def _needs_prior(spec: FinalSpec, ctx) -> bool:
+    return ctx is not None and any(f in ctx.features for f in spec.features)
+
+
+def out_of_fold(df: pd.DataFrame, spec: FinalSpec, ctx=None) -> pd.Series:
+    """Leave-one-group-out predictions on GT rows (NaN elsewhere).
+
+    ctx (shape_prior.PriorContext): when the spec uses GT-fitted shape-prior features, they are
+    recomputed per held-out group so that neither the held-out GT nor a row's own GT is in its prior.
+    """
     if spec.group_col not in df.columns:
         df = add_cv_group_column(df, spec.group_col)
     gt = df[df["gt_dice"].notna()]
@@ -111,8 +123,11 @@ def out_of_fold(df: pd.DataFrame, spec: FinalSpec) -> pd.Series:
         return oof
     for g in sorted(gt[spec.group_col].astype(str).unique()):
         te = gt[spec.group_col].astype(str) == g
-        model = fit(gt[~te], spec)
-        oof.loc[gt.index[te]] = predict(gt[te], model).to_numpy()
+        tr, ts = gt[~te], gt[te]
+        if _needs_prior(spec, ctx):
+            tr, ts = ctx.add(tr, {g}), ctx.add(ts, {g})
+        model = fit(tr, spec)
+        oof.loc[gt.index[te]] = predict(ts, model).to_numpy()
     return oof
 
 

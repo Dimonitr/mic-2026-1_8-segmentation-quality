@@ -2,8 +2,11 @@
 """Fit the final per-dataset scorers, report out-of-fold results, export rankings (CPU, lightweight).
 
 Input : outputs/phase4/<ds>_candidate_scores.csv   (from scripts/score_candidates.py)
+        outputs/phase4/features/<ds>_intensity.csv, <ds>_shape_stats.pkl (scripts/compute_prior_features.py;
+        needed only if the spec uses intensity-fit / shape-prior features)
 Output: outputs/phase4/<ds>_final_scores.csv       final_score (fit on all GT) + final_oof (held-out)
         outputs/phase4/final_models/<ds>.json      weights + standardization statistics
+        outputs/phase4/final_models/<ds>_gt_shape_stats.pkl  GT shape statistics (prior for new data)
         outputs/phase4/final_eval.md               out-of-fold metrics
         <export-dir>/<ds>_ranking.csv, <ds>/<ROI>.csv   submission files ("file" column only)
 
@@ -23,11 +26,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
+import pickle  # noqa: E402
+
 import pandas as pd  # noqa: E402
 
 from segqual.export import export_rankings  # noqa: E402
 from segqual.final_ranker import SPECS, fit, out_of_fold, predict, save_model  # noqa: E402
+from segqual.intensity_fit import INTENSITY_FEATURES  # noqa: E402
 from segqual.ranking import evaluate_scoring_columns  # noqa: E402
+from segqual.shape_prior import PriorContext  # noqa: E402
 
 KEY = ["dataset", "sample_id", "candidate"]
 COMPARE = ["final_oof", "crit_soft_dice", "ref_soft_dice", "region_texture_r2", "mean_pairwise_dice"]
@@ -39,6 +46,7 @@ def main():
     ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
     ap.add_argument("--baseline-dir", default=str(REPO_ROOT / "outputs" / "phase3"),
                     help="optional <ds>_final_rankings.csv with mean_pairwise_dice (comparison only)")
+    ap.add_argument("--features-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "features"))
     ap.add_argument("--export-dir", default=None)
     args = ap.parse_args()
     sd = Path(args.scores_dir)
@@ -52,10 +60,22 @@ def main():
         if base.is_file():
             b = pd.read_csv(base, dtype={"candidate": str})[KEY + ["mean_pairwise_dice"]]
             df = df.merge(b, on=KEY, how="left")
-        df["final_oof"] = out_of_fold(df, spec)
-        model = fit(df, spec)
-        df["final_score"] = predict(df, model)
+        fd = Path(args.features_dir)
+        ctx = None
+        if any(f in INTENSITY_FEATURES for f in spec.features) or (fd / f"{ds}_intensity.csv").is_file():
+            it = pd.read_csv(fd / f"{ds}_intensity.csv", dtype={"candidate": str}).drop(columns=["dataset"])
+            df = df.merge(it, on=["sample_id", "candidate"], how="left", validate="1:1")
+        if (fd / f"{ds}_shape_stats.pkl").is_file():
+            ctx = PriorContext(ds, [fd / f"{ds}_shape_stats.pkl"])
+        uses_prior = ctx is not None and any(f in ctx.features for f in spec.features)
+        df["final_oof"] = out_of_fold(df, spec, ctx)
+        design = ctx.add(df) if uses_prior else df  # GT rows: prior without their own GT; others: all GT
+        model = fit(design, spec)
+        df["final_score"] = predict(design, model)
         save_model(model, sd / "final_models" / f"{ds}.json")
+        if uses_prior:
+            with open(sd / "final_models" / f"{ds}_gt_shape_stats.pkl", "wb") as fh:
+                pickle.dump({"dataset": ds, "cand": {}, "gt": ctx.gt}, fh)
         df.to_csv(sd / f"{ds}_final_scores.csv", index=False)
 
         res = evaluate_scoring_columns(df[df["gt_dice"].notna()], [c for c in COMPARE if c in df.columns])
