@@ -246,3 +246,43 @@ def compute_spatial_error_metrics(
         "error_rate": float(n_pos / n),
         "n_eval_voxels": float(n),
     }
+
+
+# --------------------------------------------------------------------------------------
+# Consensus reference (comparison only; never used by our scorers)
+# --------------------------------------------------------------------------------------
+def pairwise_overlap_counts(masks: list, num_classes: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Per-class sizes [K, C] and pairwise intersections [K, K, C] of K label masks (one chunk).
+
+    Sum the outputs over chunks (e.g. Z slabs) to handle volumes that don't fit in memory.
+    """
+    k = len(masks)
+    flat = [np.asarray(m).ravel() for m in masks]
+    size = np.stack([np.bincount(f, minlength=num_classes)[:num_classes] for f in flat]).astype(np.float64)
+    inter = np.zeros((k, k, num_classes), dtype=np.float64)
+    for i in range(k):
+        inter[i, i] = size[i]
+        for j in range(i + 1, k):
+            same = flat[i][flat[i] == flat[j]]
+            inter[i, j] = inter[j, i] = np.bincount(same, minlength=num_classes)[:num_classes]
+    return size, inter
+
+
+def mean_pairwise_dice(size: np.ndarray, inter: np.ndarray) -> np.ndarray:
+    """Mean Dice of each mask with every other mask (the multi-candidate consensus baseline).
+
+    Dice per pair = mean over foreground classes 1..C-1 present in either mask (binary: class 1);
+    1.0 if both masks are empty.
+    """
+    k = size.shape[0]
+    out = np.zeros(k)
+    for i in range(k):
+        vals = []
+        for j in range(k):
+            if j == i:
+                continue
+            s = size[i, 1:] + size[j, 1:]
+            present = s > 0
+            vals.append(float(np.mean(2.0 * inter[i, j, 1:][present] / s[present])) if present.any() else 1.0)
+        out[i] = np.mean(vals)
+    return out

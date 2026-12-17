@@ -8,7 +8,7 @@ Scored against the true error (m != GT) with AUROC / AP, inside a GT-free ROI
 (3D: the candidate's and critic's foreground dilated by 3 voxels; 2D: whole image).
 
 ROI triage: priority = mean over the ROI's candidates of (1 - critic soft Dice).
-Writes outputs/phase4/review_eval.md and outputs/phase4/<ds>_review_queue.csv.
+Writes outputs/results/review_eval.md and outputs/results/<ds>_review_queue.csv.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--datasets", nargs="+", default=["cryoet", "sct", "cryofib"])
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
-    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
+    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "results"))
     ap.add_argument("--z-step", type=int, default=4, help="3D slice subsampling for the map evaluation")
     ap.add_argument("--saved-maps", action="store_true",
                     help="evaluate the individually saved critic maps instead of summarising stability/<ds>_spatial_eval.csv")

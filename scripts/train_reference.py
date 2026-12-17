@@ -1,7 +1,8 @@
 #!/usr/bin/env python
-"""Train one held-out fold of a Phase 4 reference segmenter (GPU; run on a compute node).
+"""Train one held-out fold of the reference segmenter (or, with --critic, the critic) (GPU; run on a compute node).
 
-Folds: Cryo-ET leave-one-volume-out (5), sCT leave-one-volume-out (2), Cryo-FIB leave-one-batch-out (7).
+Folds: Cryo-ET leave-one-volume-out (5), sCT leave-one-volume-out (2), Cryo-FIB 7 lamella-grouped
+folds (splits/cryofib_lamella_groups.csv: repeated images of one lamella stay in one fold).
 The held-out fold is never used for model selection: we train a fixed number of steps and only
 *report* held-out Dice at the end.
 
@@ -164,7 +165,7 @@ def main():
     ap.add_argument("--dataset", required=True, choices=sorted(CONFIGS))
     ap.add_argument("--fold", default="all", help="fold index or 'all'")
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
-    ap.add_argument("--models-dir", default=None, help="default: outputs/phase4/{models|critic_models}")
+    ap.add_argument("--models-dir", default=None, help="default: outputs/results/{models|critic_models}")
     ap.add_argument("--critic", action="store_true", help="train the (image, candidate) -> GT critic")
     ap.add_argument("--steps", type=int, default=0, help="override config steps (e.g. 50 for a smoke test)")
     ap.add_argument("--patch-size", type=int, nargs="+", default=None, help="override patch size, e.g. 64 192 192")
@@ -186,7 +187,7 @@ def main():
     device = torch.device(args.device)
     cfg = as_critic(CONFIGS[args.dataset]) if args.critic else CONFIGS[args.dataset]
     if args.models_dir is None:
-        args.models_dir = str(REPO_ROOT / "outputs" / "phase4" / ("critic_models" if args.critic else "models"))
+        args.models_dir = str(REPO_ROOT / "outputs" / "results" / ("critic_models" if args.critic else "models"))
     overrides = {k: v for k, v in {
         "patch_size": tuple(args.patch_size) if args.patch_size else None,
         "crops_per_item": args.crops_per_item or None,

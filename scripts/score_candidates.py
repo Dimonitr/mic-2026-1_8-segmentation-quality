@@ -6,17 +6,16 @@ correction of that candidate (crit_*), and classical single-mask image/shape fea
 
 Training data (default): GT samples are scored only with the fold model that never saw them
 (out-of-fold), unlabeled samples with the ensemble of all fold models.
-New data (--ensemble-all): every sample uses the full ensemble. Add --apply-ranker to turn the
-table into final scores and --export-dir to write the ranking CSVs in one go.
+New data (--ensemble-all): every sample uses the full ensemble. Final scores and ranking CSVs are
+then produced by scripts/compute_prior_features.py + scripts/apply_final_ranker.py.
 
 Examples:
-    # training data -> outputs/phase4/cryoet_candidate_scores.csv
+    # training data -> outputs/results/cryoet_candidate_scores.csv
     python -u scripts/score_candidates.py --dataset cryoet
 
-    # ranking only, organisers' held-out Cryo-FIB set (directory containing data.csv)
+    # new data, e.g. the organisers' held-out Cryo-FIB set (directory containing data.csv)
     python -u scripts/score_candidates.py --dataset cryofib --data-root /path/to/heldout --ensemble-all \
-        --apply-ranker outputs/phase4/final_models/cryofib.json --output-dir outputs/heldout \
-        --export-dir submission/heldout
+        --output-dir outputs/heldout
 """
 
 from __future__ import annotations
@@ -32,13 +31,12 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 import pandas as pd  # noqa: E402
 
 from segqual.data_loader import discover_dataset, load_sample  # noqa: E402
-from segqual.export import candidate_file_names, export_rankings  # noqa: E402
-from segqual.final_ranker import load_model, predict  # noqa: E402
+from segqual.export import candidate_file_names  # noqa: E402
 from segqual.pipeline import FoldModels, score_sample  # noqa: E402
 from segqual.reference_seg import load_image_normalized  # noqa: E402
 
 DEFAULT_DATA_ROOT = REPO_ROOT.parent / "1.8 Datasets"
-DEFAULT_MODELS = REPO_ROOT / "outputs" / "phase4"
+DEFAULT_MODELS = REPO_ROOT / "outputs" / "results"
 
 
 def main():
@@ -49,8 +47,6 @@ def main():
     ap.add_argument("--critic-models", default=str(DEFAULT_MODELS / "critic_models"))
     ap.add_argument("--output-dir", default=str(DEFAULT_MODELS))
     ap.add_argument("--ensemble-all", action="store_true", help="new data: use all fold models for every sample")
-    ap.add_argument("--apply-ranker", default=None, help="final ranker JSON -> adds final_score column")
-    ap.add_argument("--export-dir", default=None, help="write file-only ranking CSVs (needs --apply-ranker)")
     ap.add_argument("--n-3d-slices", type=int, default=32, help="evenly spaced Z-slices for 3D image/shape features")
     ap.add_argument("--no-ref-tta", action="store_true")
     ap.add_argument("--save-ref-prob", action="store_true", help="save reference probability maps (uint8 npz)")
@@ -59,8 +55,6 @@ def main():
     ap.add_argument("--ids", nargs="*", default=[], help="score only these sample ids (e.g. to save their maps)")
     ap.add_argument("--device", default="cuda")
     args = ap.parse_args()
-    if args.export_dir and not args.apply_ranker:
-        ap.error("--export-dir requires --apply-ranker")
 
     import torch
 
@@ -98,14 +92,9 @@ def main():
 
     df = pd.DataFrame(rows)
     df["file"] = [names[(s, c)] for s, c in zip(df["sample_id"], df["candidate"])]
-    if args.apply_ranker:
-        df["final_score"] = predict(df, load_model(Path(args.apply_ranker)))
     out_csv = out_dir / f"{args.dataset}_candidate_scores.csv"
     df.to_csv(out_csv, index=False)
     print(f"Wrote {out_csv} ({len(df)} rows) in {time.time() - t_all:.0f}s")
-    if args.export_dir:
-        w = export_rankings(df, "final_score", args.dataset, args.export_dir)
-        print(f"Rankings -> {w['combined']} and {w['per_roi_dir']}/")
 
 
 if __name__ == "__main__":

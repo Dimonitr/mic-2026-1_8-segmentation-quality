@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Build the 2-3 minute video deck (16:9 .pptx) from the result files (CPU, seconds).
 
-Every number on the slides and in the speaker notes is computed from outputs/phase4, so re-running
+Every number on the slides and in the speaker notes is computed from outputs/results, so re-running
 after a refit updates the deck. Figures: presentation/figures (make_slide_figures.py) and
 presentation/figures/report (make_report_figures.py --dpi 200 --out-dir presentation/figures/report).
 
@@ -238,7 +238,7 @@ def build(sd: Path, figs: Path, out: Path, code_link: str, team: str):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
+    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "results"))
     ap.add_argument("--figures-dir", default=str(REPO_ROOT / "presentation" / "figures"))
     ap.add_argument("--out", default=str(REPO_ROOT / "presentation" / "challenge_1_8_video.pptx"))
     ap.add_argument("--code-link", default="github.com/Dimonitr/mic-2026-1_8-segmentation-quality")

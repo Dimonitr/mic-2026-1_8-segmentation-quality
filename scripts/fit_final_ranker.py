@@ -1,17 +1,18 @@
 #!/usr/bin/env python
 """Fit the final per-dataset scorers, report out-of-fold results, export rankings (CPU, lightweight).
 
-Input : outputs/phase4/<ds>_candidate_scores.csv   (from scripts/score_candidates.py)
-        outputs/phase4/features/<ds>_intensity.csv, <ds>_shape_stats.pkl (scripts/compute_prior_features.py;
+Input : outputs/results/<ds>_candidate_scores.csv   (from scripts/score_candidates.py)
+        outputs/results/features/<ds>_intensity.csv, <ds>_shape_stats.pkl (scripts/compute_prior_features.py;
         needed only if the spec uses intensity-fit / shape-prior features)
-Output: outputs/phase4/<ds>_final_scores.csv       final_score (fit on all GT) + final_oof (held-out)
-        outputs/phase4/final_models/<ds>.json      weights + standardization statistics
-        outputs/phase4/final_models/<ds>_gt_shape_stats.pkl  GT shape statistics (prior for new data)
-        outputs/phase4/final_eval.md               out-of-fold metrics
+Output: outputs/results/<ds>_final_scores.csv       final_score (fit on all GT) + final_oof (held-out)
+        outputs/results/final_models/<ds>.json      weights + standardization statistics
+        outputs/results/final_models/<ds>_gt_shape_stats.pkl  GT shape statistics (prior for new data)
+        outputs/results/final_eval.md               out-of-fold metrics
         <export-dir>/<ds>_ranking.csv, <ds>/<ROI>.csv   submission files ("file" column only)
 
-Optional --baseline-dir adds the multi-candidate consensus score (mean pairwise Dice) as a
-*reference point only*; it is never used for scoring.
+If <features-dir>/<ds>_consensus.csv exists (scripts/compute_consensus_reference.py), the
+multi-candidate consensus score (mean pairwise Dice) is added as a *reference point only*; it is
+never used for scoring.
 
 Example:
     python scripts/fit_final_ranker.py --export-dir submission/final
@@ -43,10 +44,8 @@ COMPARE = ["final_oof", "crit_soft_dice", "ref_soft_dice", "region_texture_r2", 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--datasets", nargs="+", default=["cryoet", "sct", "cryofib"])
-    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
-    ap.add_argument("--baseline-dir", default=str(REPO_ROOT / "outputs" / "phase3"),
-                    help="optional <ds>_final_rankings.csv with mean_pairwise_dice (comparison only)")
-    ap.add_argument("--features-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "features"))
+    ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "results"))
+    ap.add_argument("--features-dir", default=str(REPO_ROOT / "outputs" / "results" / "features"))
     ap.add_argument("--export-dir", default=None)
     args = ap.parse_args()
     sd = Path(args.scores_dir)
@@ -56,11 +55,11 @@ def main():
         spec = SPECS[ds]
         df = pd.read_csv(sd / f"{ds}_candidate_scores.csv", dtype={"candidate": str, "gt_slot": str})
         df["gt_slot"] = df["gt_slot"].fillna("").astype(str)
-        base = Path(args.baseline_dir) / f"{ds}_final_rankings.csv"
-        if base.is_file():
-            b = pd.read_csv(base, dtype={"candidate": str})[KEY + ["mean_pairwise_dice"]]
-            df = df.merge(b, on=KEY, how="left")
         fd = Path(args.features_dir)
+        cons = fd / f"{ds}_consensus.csv"  # scripts/compute_consensus_reference.py (comparison only)
+        if cons.is_file():
+            b = pd.read_csv(cons, dtype={"candidate": str})[["sample_id", "candidate", "mean_pairwise_dice"]]
+            df = df.merge(b, on=["sample_id", "candidate"], how="left", validate="1:1")
         ctx = None
         if any(f in INTENSITY_FEATURES for f in spec.features) or (fd / f"{ds}_intensity.csv").is_file():
             it = pd.read_csv(fd / f"{ds}_intensity.csv", dtype={"candidate": str}).drop(columns=["dataset"])

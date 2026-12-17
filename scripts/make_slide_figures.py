@@ -145,7 +145,7 @@ def leakage(dr: Path, out: Path, backup: Path) -> None:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
-    ap.add_argument("--backup-dir", default=str(REPO_ROOT / "outputs" / "phase4_batchsplit_backup"))
+    ap.add_argument("--backup-dir", default=str(REPO_ROOT / "outputs" / "batchsplit_backup"))
     ap.add_argument("--out-dir", default=str(REPO_ROOT / "presentation" / "figures"))
     args = ap.parse_args()
     out = Path(args.out_dir)

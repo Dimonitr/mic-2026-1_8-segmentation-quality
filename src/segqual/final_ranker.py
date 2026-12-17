@@ -11,7 +11,7 @@
             more between images).
 
 Features come from scripts/score_candidates.py (segqual.pipeline). Out-of-fold results on the GT
-subsets: outputs/phase4/final_eval.md.
+subsets: outputs/results/final_eval.md.
 """
 
 from __future__ import annotations

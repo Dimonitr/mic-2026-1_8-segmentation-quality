@@ -1,28 +1,26 @@
 #!/bin/bash
-#SBATCH -J segqual_phase4
+#SBATCH -J segqual
 #SBATCH --output=out/%x.%j.out
 #SBATCH --error=out/%x.%j.err
 #SBATCH -t 24:00:00
 #SBATCH --mem=120G
-#SBATCH --partition=gpu
-#SBATCH --gres=gpu:h200-141g:1
+#SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=16
-#SBATCH -A revvity
+# Add --partition / --account lines for your cluster.
 
-# Usage:
-#   sbatch scripts/run_phase4.sbatch all              # train reference+critic folds, score, fit, export
-#   sbatch scripts/run_phase4.sbatch cryoet           # one dataset
+# Usage (from the repository root; Slurm needs out/ to exist before submission: mkdir -p out):
+#   sbatch scripts/run_pipeline.sbatch all              # train reference+critic folds, score, fit, export
+#   sbatch scripts/run_pipeline.sbatch cryoet           # one dataset
 # Sequential (one fold at a time); for interactive runs use the README commands instead.
 
 set -euo pipefail
 TARGET="${1:-all}"
 
-REPO_DIR="/gpfs/helios/projects/PerkinElmer/brightfield-to-fluorescence-translation/bf-to-fl-translation-pe/MIC_2026/mic-2026-1_8-segmentation-quality"
-cd "$REPO_DIR"
+cd "${SLURM_SUBMIT_DIR:-.}"
 mkdir -p out
 
 set +u
-if ! command -v conda >/dev/null 2>&1; then module load any/python/3.8.3-conda; fi
+eval "$(conda shell.bash hook)"   # load your cluster's conda module first if needed
 conda activate mic_1_8
 set -u
 
@@ -40,6 +38,7 @@ run_dataset () {
     python -u scripts/train_reference.py --dataset "$ds" --fold all --num-workers "$NW" --critic
     python -u scripts/score_candidates.py --dataset "$ds"
     python -u scripts/compute_prior_features.py --dataset "$ds" --workers "$NW"
+    python -u scripts/compute_consensus_reference.py --dataset "$ds"
 }
 
 case "$TARGET" in

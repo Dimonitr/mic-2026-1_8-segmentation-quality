@@ -1,8 +1,8 @@
-"""Phase 4: domain-specific reference segmenters + consensus-free per-candidate scoring.
+"""Domain-specific reference segmenters + consensus-free per-candidate scoring.
 
 Idea: train a small segmentation network per dataset on the provided ground truth
 (Cryo-ET 5 vols, sCT 2 vols, Cryo-FIB 169 proofread masks), with strict held-out folds
-(leave-one-volume-out for 3D, leave-one-batch-out for Cryo-FIB). Each candidate mask is then
+(leave-one-volume-out for 3D, lamella-grouped folds for Cryo-FIB). Each candidate mask is then
 scored *independently* by its agreement with the reference probability map -- no candidate
 ever sees another candidate, so scores do not depend on which other candidates exist.
 

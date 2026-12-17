@@ -151,5 +151,27 @@ class TestImageMorph(unittest.TestCase):
         self.assertGreater(c["region_intensity_r2"], b["region_intensity_r2"])
 
 
+class ConsensusReferenceTest(unittest.TestCase):
+    """Mean pairwise Dice (comparison-only baseline): chunked counts = whole-array counts."""
+
+    def test_binary_and_multiclass(self):
+        import numpy as np
+        from segqual.metrics import mean_pairwise_dice, pairwise_overlap_counts
+
+        a = np.zeros((4, 4), np.uint8); a[:2] = 1
+        b = a.copy(); b[0, :2] = 0
+        c = np.zeros_like(a)
+        d = mean_pairwise_dice(*pairwise_overlap_counts([a, b, c], 2))
+        dab = 2 * 6 / (8 + 6)
+        np.testing.assert_allclose(d, [(dab + 0) / 2, (dab + 0) / 2, 0.0])
+
+        rng = np.random.default_rng(0)
+        masks = [rng.integers(0, 5, (6, 8, 8)).astype(np.uint8) for _ in range(4)]
+        full = mean_pairwise_dice(*pairwise_overlap_counts(masks, 5))
+        parts = [pairwise_overlap_counts([m[z:z + 2] for m in masks], 5) for z in range(0, 6, 2)]
+        chunked = mean_pairwise_dice(sum(p[0] for p in parts), sum(p[1] for p in parts))
+        np.testing.assert_allclose(full, chunked)
+
+
 if __name__ == "__main__":
     unittest.main()

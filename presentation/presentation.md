@@ -222,7 +222,7 @@ network, puts the proofread mask first in 54% of images.
 - Any old, pre-fix Cryo-FIB numbers (Spearman 0.59, reference Dice 0.93, 61%). They were inflated
   by the leak.
 - Generalisation to the hidden test GT. The 3D results rest on 5 and 2 labelled volumes.
-- DINO or any general-purpose foundation model: it is not part of the method.
+- Any general-purpose foundation model: none is part of the method.
 
 ## 7. Assets in the repository
 

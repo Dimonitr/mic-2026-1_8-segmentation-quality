@@ -41,7 +41,7 @@ def _capture(priority, true_err, frac=0.2):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--stability-dir", default=str(REPO_ROOT / "outputs" / "phase4" / "stability"))
+    ap.add_argument("--stability-dir", default=str(REPO_ROOT / "outputs" / "results" / "stability"))
     ap.add_argument("--datasets", nargs="+", default=["cryoet", "sct", "cryofib"])
     args = ap.parse_args()
     sd = Path(args.stability_dir)

@@ -19,9 +19,9 @@ Two rules shaped the method:
    approximate the GT (voting, STAPLE, pairwise agreement) defeats the purpose: in practice one
    gets a few predictions of unknown quality and needs to choose the best one. So every candidate
    is judged **from the image and that one mask only**.
-2. **Domain-specific, not generic.** A general image model (we tried DINOv2) works at 14-pixel
-   patches, coarser than a 20–30 px synaptic vesicle. Instead we train small segmentation networks
-   on the GT that *is* provided, which the organisers explicitly allowed.
+2. **Domain-specific, not generic.** The structures are small (a synaptic vesicle is 20–30 px
+   across) and each modality has its own image statistics, so we train small segmentation networks
+   per dataset on the GT that *is* provided, which the organisers explicitly allowed.
 
 **What the candidates look like.** Profiling the GT volumes showed that most 3D candidates are
 damaged copies of the GT. Many are strict subsets (precision exactly 1.0: eroded masks or masks with

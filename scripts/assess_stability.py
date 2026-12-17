@@ -49,7 +49,7 @@ from segqual.stability import (  # noqa: E402
 )
 
 DEFAULT_DATA_ROOT = REPO_ROOT.parent / "1.8 Datasets"
-DEFAULT_MODELS = REPO_ROOT / "outputs" / "phase4"
+DEFAULT_MODELS = REPO_ROOT / "outputs" / "results"
 
 
 def main():
