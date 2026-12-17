@@ -140,8 +140,8 @@ def build(sd: Path, figs: Path, out: Path, code_link: str, team: str):
     s = prs.slides.add_slide(prs.slide_layouts[6])
     add_text(s, 0.7, 0.8, 12, 1.0, ["Which segmentation can I trust?"], size=40).text_frame.paragraphs[0].runs[0].font.bold = True
     add_text(s, 0.7, 1.75, 12, 0.6, ["Ranking candidate masks and finding their errors, without ground truth"], size=22, color=TEXT2)
-    add_text(s, 0.7, 2.4, 12, 0.5, [f"MIC Hackathon 2026 \u00b7 Challenge 1.8 \u00b7 {team}"], size=16, color=TEXT2)
-    add_image(s, figs / "slide_datasets.png", 0.6, 3.05, 12.1, 3.7)
+    add_text(s, 0.7, 2.4, 12, 0.9, ["MIC Hackathon 2026 \u00b7 Challenge 1.8", team], size=16, color=TEXT2)
+    add_image(s, figs / "slide_datasets.png", 0.6, 3.35, 12.1, 3.45)
     add_text(s, 0.7, 6.9, 12, 0.4, [code_link], size=12, color=BLUE)
     notes(s, "When several pipelines segment the same image, which result should you trust, and where is it wrong? "
              "Without ground truth. We tackled this for three microscopy modalities.")
@@ -242,7 +242,7 @@ def main():
     ap.add_argument("--figures-dir", default=str(REPO_ROOT / "presentation" / "figures"))
     ap.add_argument("--out", default=str(REPO_ROOT / "presentation" / "challenge_1_8_video.pptx"))
     ap.add_argument("--code-link", default="github.com/Dimonitr/mic-2026-1_8-segmentation-quality")
-    ap.add_argument("--team", default="[team names]")
+    ap.add_argument("--team", default="Dmytro Fedorenko (McGill University) \u00b7 Ekaterina Sedykh (University of Bern)")
     args = ap.parse_args()
     n = build(Path(args.scores_dir), Path(args.figures_dir), Path(args.out), args.code_link, args.team)
     print({k: round(float(v), 3) for k, v in n.items()})

@@ -1,5 +1,7 @@
 # Challenge 1.8 — Segmentation Quality Assessment Without Ground Truth
 
+Dmytro Fedorenko (McGill University), Ekaterina Sedykh (University of Bern)
+
 ## 1. Problem and design principles
 
 Three datasets each come with several candidate segmentations per region of interest (ROI):
