@@ -39,6 +39,7 @@ run_dataset () {
     python -u scripts/train_reference.py --dataset "$ds" --fold all --num-workers "$NW"
     python -u scripts/train_reference.py --dataset "$ds" --fold all --num-workers "$NW" --critic
     python -u scripts/score_candidates.py --dataset "$ds"
+    python -u scripts/compute_prior_features.py --dataset "$ds" --workers "$NW"
 }
 
 case "$TARGET" in

@@ -5,7 +5,7 @@
     "features": [],
     "standardize": "global",
     "target": "gt_dice",
-    "group_col": "sample_id",
+    "group_col": "cv_group",
     "l2": 1.0
   }
 }

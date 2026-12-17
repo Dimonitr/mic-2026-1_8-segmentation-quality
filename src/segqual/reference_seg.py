@@ -70,17 +70,16 @@ CONFIGS: Dict[str, RefConfig] = {
 def make_folds(records: Sequence[SampleRecord], dataset: str) -> List[Dict[str, List[SampleRecord]]]:
     """Deterministic held-out folds over GT-bearing records.
 
-    3D: leave-one-volume-out (sorted sample ids). Cryo-FIB: leave-one-batch-out.
+    3D: leave-one-volume-out (sorted sample ids). Cryo-FIB: leave-one-lamella-group-fold-out
+    (splits/cryofib_lamella_groups.csv; batches are not independent, see segqual.splits).
     """
+    from .splits import cv_group
+
     gt = [r for r in records if r.gt_path is not None]
     if not gt:
         raise ValueError(f"No GT records for {dataset}")
-    if dataset == "cryofib":
-        keys = sorted({str(r.batch_id) for r in gt})
-        key_of = lambda r: str(r.batch_id)  # noqa: E731
-    else:
-        keys = sorted({r.sample_id for r in gt})
-        key_of = lambda r: r.sample_id  # noqa: E731
+    key_of = lambda r: cv_group(dataset, r.sample_id)  # noqa: E731
+    keys = sorted({key_of(r) for r in gt})
     return [
         {
             "held_out_key": k,

@@ -43,10 +43,11 @@ Cryo-ET (64×160×160 patches; flips and rotations only in XY because of the mis
 (segmentation-models-pytorch) for Cryo-FIB. A candidate's score is its soft Dice with the
 reference probability map, plus false-positive and false-negative mass.
 
-On held-out data the reference reaches Dice 0.93/0.94 on sCT, 0.93 on Cryo-FIB (mean over 7
-batches) and 0.80 on Cryo-ET (0.71–0.86 per tomogram). That is good enough to rank sCT
-candidates, but on Cryo-ET and Cryo-FIB the candidates themselves are *more* accurate than the
-reference (Dice 0.80–0.90 and 0.93–0.97), so it cannot tell them apart reliably.
+On held-out data the reference reaches Dice 0.93/0.94 on sCT, 0.88 on Cryo-FIB (mean over the
+169 images, median 0.97; lamella-grouped folds, Section 2.4) and 0.80 on Cryo-ET (0.71–0.86 per
+tomogram). That is good enough to rank sCT candidates, but on Cryo-ET and Cryo-FIB the candidates
+themselves are *more* accurate than the reference (Dice 0.80–0.90 and 0.93–0.97), so it cannot
+tell them apart reliably.
 
 ### 2.2 Critic
 
@@ -59,16 +60,31 @@ the critic's output gives a per-voxel error probability directly (Section 3.2).
 
 ### 2.3 Final scorer
 
-A small linear pairwise ranker combines the network scores with classical single-mask features
-(texture and intensity separation between classes, boundary contrast, morphological stability,
-speckle, fragmentation). 3D features are computed on 32 evenly spaced slices with each candidate's
-own foreground as region of interest.
+A small linear pairwise ranker combines the network scores with three groups of single-mask
+features that need no training and can be read directly:
+
+- **Classical image/mask features:** texture and intensity separation between classes, boundary
+  contrast, morphological stability, speckle, fragmentation. 3D features are computed on 32 evenly
+  spaced slices with each candidate's own foreground as region of interest.
+- **Intensity fit:** how much the mask labels explain the image. The image and three filtered
+  versions of it (local standard deviation, gradient magnitude, difference of Gaussians) are
+  quantised into 64 equal-frequency bins, and we measure the (normalised) mutual information
+  between label and bin, the same in a thin band around the mask boundary, a cross-fitted version
+  over all channels jointly, and the Jensen–Shannon divergence between the class histograms.
+  A good mask cuts the image where its intensity statistics change.
+- **Shape priors:** how plausible the mask's objects are, compared with the GT masks of the
+  *training* samples only. Cryo-ET: share of vesicles that are too small, too large or not
+  spherical enough, and how far the in-plane diameter and Z extent distributions are from the GT
+  ones. Cryo-FIB: deviation of the five class area fractions, class adjacencies, the vertical
+  class profile and the number of connected components per class from the GT layout, tiny
+  fragments, and cracks lying outside the lamella. The prior statistics are refit for every
+  held-out fold, so a sample is never compared with its own GT or with GT from its fold.
 
 | Dataset | Final scorer | Features |
 |---|---|---|
 | sCT | critic soft Dice (no fitting: only 2 GT volumes) | 1 |
-| Cryo-ET | pairwise ranker, target = true Dice | 16: critic scores + image/shape features |
-| Cryo-FIB | pairwise ranker, target = "is the proofread mask" | 27: critic + reference per-class scores + image/shape features |
+| Cryo-ET | pairwise ranker, target = true Dice | 27: critic scores + image/shape + intensity fit + vesicle prior |
+| Cryo-FIB | pairwise ranker, target = "is the proofread mask" | 38: critic + reference per-class scores + image/shape + intensity fit + layout prior |
 
 For Cryo-ET and sCT a candidate's score depends only on its own image and mask. For Cryo-FIB the
 features are standardised **within each image** before ranking: texture separation differs by
@@ -79,10 +95,21 @@ candidates' own feature values.
 ### 2.4 Evaluation protocol
 
 Everything reported is **out-of-fold**: every GT sample is scored by networks that never saw it
-(leave-one-volume-out for Cryo-ET and sCT, leave-one-batch-out over the 7 Cryo-FIB milling
-batches), and the final rankers are fit with the same held-out grouping. For the submission the
-rankers are refit on all GT samples, and unlabelled ROIs are scored by the ensemble of all fold
-models.
+(leave-one-volume-out for Cryo-ET and sCT, 7 lamella-grouped folds for Cryo-FIB), and the final
+rankers and shape priors are fit with the same held-out grouping. For the submission the rankers
+are refit on all GT samples, and unlabelled ROIs are scored by the ensemble of all fold models.
+
+**A leak we found and fixed.** A teammate pointed out that the same physical lamella can appear in
+several Cryo-FIB images. We checked this with a shift-tolerant cross-correlation between all image
+pairs: 145 of the 169 images have at least one repeat of the same lamella, forming 64 groups, and
+36 groups span more than one milling batch. Our first protocol held out whole batches, so most
+"held-out" images had a near-copy in training. The effect was large: the held-out reference Dice
+was 0.96 on images whose lamella was also in training and 0.83 on the rest. We now split by
+lamella group (`splits/cryofib_lamella_groups.csv`, `scripts/make_cryofib_groups.py`) and
+retrained all Cryo-FIB networks. All Cryo-FIB numbers in this report are from the corrected
+protocol; the Cryo-FIB ranking Spearman fell from 0.59 to 0.52, while Top-1 stayed at 0.64–0.65.
+We found no duplicate volumes in the 3D datasets. All checkpoints were checked for overlap
+between their training IDs (and lamella groups) and the samples they score.
 
 ## 3. Results
 
@@ -90,16 +117,17 @@ models.
 
 | Dataset (GT ROIs) | Score | Spearman | Top-1 | MRR | Dice of first choice (best / random) |
 |---|---|---:|---:|---:|---|
-| **Cryo-ET** (5) | **Final scorer** | **0.82** | **0.40** | **0.70** | 0.878 (0.887 / 0.843) |
+| **Cryo-ET** (5) | **Final scorer** | **0.82** | **0.40** | **0.67** | 0.878 (0.887 / 0.843) |
 | | Critic alone | 0.71 | 0.00 | 0.38 | 0.866 |
 | | Reference alone | 0.46 | 0.00 | 0.26 | 0.865 |
 | | *Consensus (reference only)* | *0.82* | *0.40* | *0.60* | *0.879* |
 | **sCT** (2) | **Final scorer = critic** | **0.83** | **1.00** | **1.00** | 0.924 (0.924 / 0.870) |
 | | Reference alone | 0.80 | 0.50 | 0.67 | 0.912 |
 | | *Consensus (reference only)* | *0.76* | *0.00* | *0.42* | *0.891* |
-| **Cryo-FIB** (169) | **Final scorer** | **0.59** | **0.65** | **0.79** | 0.990 (1.000 / 0.960) |
+| **Cryo-FIB** (169) | **Final scorer** | **0.52** | **0.64** | **0.79** | 0.989 (1.000 / 0.960) |
 | | Texture separation feature alone | 0.26 | 0.62 | 0.76 | 0.968 |
-| | Critic alone | 0.37 | 0.16 | 0.49 | 0.982 |
+| | Intensity fit (MI) alone | 0.39 | 0.54 | 0.71 | |
+| | Critic alone | 0.35 | 0.19 | 0.50 | 0.980 |
 | | *Consensus (reference only)* | *0.55* | *0.27* | *0.55* | *0.986* |
 
 Spearman: rank correlation between the score and the true Dice within each ROI, averaged over
@@ -114,20 +142,35 @@ mask). MRR: mean reciprocal rank of the best candidate.
   using it.
 - **Cryo-FIB:** any network's output looks more like the ML masks than like the human one, so the
   critic alone underrates the proofread mask. The ranker relies most on texture separation between
-  classes and on the critic's per-class scores, and finds the proofread mask in 65% of images
-  (consensus: 27%).
+  classes, the intensity-fit features and the critic's per-class scores, and finds the proofread
+  mask in 64% of images (consensus: 27%). In 81 images it picks the proofread mask where consensus
+  picks an ML mask.
+
+**What the intensity-fit and shape-prior features add.** We declared four feature sets in advance
+(base, + intensity fit, + shape prior, + both) and compared them out-of-fold
+(`submission/ablation_*.md`). On Cryo-FIB the intensity fit helps (Top-1 0.60 → 0.66, MRR
+0.76 → 0.79), and the shape prior alone does not; with both, 0.64 / 0.79. On Cryo-ET all four sets
+give Spearman 0.82 and Top-1 0.40, and the prior costs one rank position on one tomogram (MRR
+0.70 → 0.67). Choosing among the four sets inside each training fold (nested selection, the
+honest estimate of picking a variant) gives 0.50 / 0.62 / 0.78 on Cryo-FIB and 0.82 / 0.40 / 0.70
+on Cryo-ET. We keep both groups in the final scorer even though the gain is small: they are
+deterministic, need no training, and each one states a plain reason why a mask is suspicious
+("the labels do not follow the image", "these vesicles are too small", "a crack lies outside
+the lamella"). Used alone, the intensity fit (no network at all) already finds the proofread mask
+in 54% of Cryo-FIB images, which reproduces our teammate's proof of concept (Spearman 0.40,
+Top-1 0.54).
 
 ![Critic-estimated vs true Dice](report_figures/fig2_critic_calibration.png)
 
 **Figure 2.** The critic's estimated Dice is also a usable absolute quality estimate (Pearson
-r = 0.83, 0.92 and 0.61), which is what the review queue in Section 3.3 builds on.
+r = 0.83, 0.92 and 0.76 for Cryo-ET, sCT and Cryo-FIB), which is what the review queue in Section 3.3 builds on.
 
 ### 3.2 Where a candidate is wrong
 
 For a candidate mask *m* and critic output *q*, the error probability is |*m* − *q*| (binary) or
 1 − *q*[label(*m*)] (multi-class); no GT is involved. Against the true errors of **every GT
 candidate** (out-of-fold critics; 40 Cryo-ET, 20 sCT and 507 Cryo-FIB ML masks), the maps reach
-mean **AUROC 0.98 / AP 0.87 on Cryo-ET, 0.97 / 0.87 on sCT and 0.99 / 0.51 on Cryo-FIB**. 3D is
+mean **AUROC 0.98 / AP 0.87 on Cryo-ET, 0.97 / 0.87 on sCT and 0.99 / 0.45 on Cryo-FIB**. 3D is
 evaluated on every 4th slice, inside a GT-free region around the candidate's and critic's
 foreground. Cryo-FIB is evaluated on the whole image, where only 0.5% of pixels are wrong, so its
 AUROC is flattered by easy background and AP is the more telling number.
@@ -157,9 +200,9 @@ am given?".
 
 ![Review queues](report_figures/fig5_review_queue.png)
 
-**Figure 5.** Left: on Cryo-FIB, reviewing the top 20% of images by priority finds **61% of all
+**Figure 5.** Left: on Cryo-FIB, reviewing the top 20% of images by priority finds **65% of all
 candidate error** (perfect ordering: 72%, random: 20%); priority and true error correlate at
-Spearman 0.75. Right: on sCT the two highest priorities are WL006 and WL007.
+Spearman 0.81. Right: on sCT the two highest priorities are WL006 and WL007.
 
 ![sCT normal vs outlier](report_figures/fig6_sct_normal_vs_outlier.png)
 
@@ -181,6 +224,12 @@ individual vesicles.
 - **Very few 3D GT volumes.** Cryo-ET results rest on 5 tomograms and sCT on 2. About six Cryo-ET
   feature sets were compared on the same 5 tomograms, so its numbers are somewhat optimistic; the
   sCT Top-1 of 2/2 is encouraging but not proof. The held-out 90% of the GT will be the real test.
+- **Shape priors come from few GT samples.** The Cryo-ET vesicle prior is fit on 4 tomograms per
+  fold. If the hidden tomograms have a different vesicle size distribution (another
+  magnification, another organism), the prior features will penalise correct masks. The ranker
+  gives them small weights, so the effect on the ranking is limited.
+- **Neighbouring sCT crops were not checked for overlap.** Duplicate GT volumes were ruled out,
+  but two sCT crops taken next to each other from one scan would still share tissue.
 - **Critic trained on this kind of damage.** The critic learns the degradations present in the GT
   samples' candidates. The organisers say the unlabelled candidates were made the same way, but a
   very different failure mode may be underrated.
@@ -191,7 +240,7 @@ individual vesicles.
   On Cryo-ET, the reference network's self-agreement tracks its real accuracy (Spearman 1.0 over
   the 5 GT tomograms; agreement 0.67–0.83 vs true Dice 0.71–0.86). It is therefore a GT-free
   indicator of how good the reference is, but 5 tomograms are too few to rely on it. On the 169
-  Cryo-FIB images it barely relates to reference accuracy (Spearman 0.06). It also does not predict
+  Cryo-FIB images it relates only weakly to reference accuracy (Spearman 0.29). It also does not predict
   the critic's estimation error on any dataset: the critic stays accurate (mean absolute error
   0.013–0.018 Dice) even on the tomogram where the reference is weakest. Neither the critic's
   spread over perturbations nor the perturbation-averaged critic improves ranking or the review
@@ -202,4 +251,5 @@ individual vesicles.
 Commands for training with held-out cross-validation, and for ranking new data with the trained
 models, are in the [README](README.md). Submitted rankings: `submission/final/` (one CSV per
 dataset, plus one per ROI; a single `file` column, best to worst). Evaluation tables:
-`submission/final_eval.md` and `submission/review_eval.md`.
+`submission/final_eval.md`, `submission/review_eval.md`, `submission/stability_eval.md` and the
+feature ablations `submission/ablation_*.md`.

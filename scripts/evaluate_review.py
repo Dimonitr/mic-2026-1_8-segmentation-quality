@@ -83,23 +83,39 @@ def main():
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
     ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
     ap.add_argument("--z-step", type=int, default=4, help="3D slice subsampling for the map evaluation")
+    ap.add_argument("--saved-maps", action="store_true",
+                    help="evaluate the individually saved critic maps instead of summarising stability/<ds>_spatial_eval.csv")
     args = ap.parse_args()
     sd = Path(args.scores_dir)
 
-    md = ["# Expert-review outputs", "", "## Critic error maps vs true error (GT samples with saved maps)", "",
-          "| dataset | sample | candidate | AUROC | AP | error prevalence |", "|---|---|---|---:|---:|---:|"]
-    spatial = []
-    for ds in args.datasets:
-        rows = spatial_eval(ds, Path(args.data_root), sd / "critic_maps", args.z_step)
-        spatial += rows
-        for r in rows:
-            md.append(f"| {ds} | {r['sample_id']} | {r['candidate']} {r['source']} | {r['auroc']:.3f} | "
-                      f"{r['ap']:.3f} | {r['error_rate']:.4f} |")
-    sp = pd.DataFrame(spatial)
-    if len(sp):
-        sp.to_csv(sd / "error_map_eval.csv", index=False)
-        md += ["", "Mean per dataset: " + ", ".join(
-            f"{d} AUROC {g['auroc'].mean():.3f} / AP {g['ap'].mean():.3f}" for d, g in sp.groupby("dataset")), ""]
+    ap_saved = args.saved_maps
+    md = ["# Expert-review outputs", ""]
+    if ap_saved:  # per saved map (few samples; loads large npz files)
+        md += ["## Critic error maps vs true error (GT samples with saved maps)", "",
+               "| dataset | sample | candidate | AUROC | AP | error prevalence |", "|---|---|---|---:|---:|---:|"]
+        spatial = []
+        for ds in args.datasets:
+            rows = spatial_eval(ds, Path(args.data_root), sd / "critic_maps", args.z_step)
+            spatial += rows
+            for r in rows:
+                md.append(f"| {ds} | {r['sample_id']} | {r['candidate']} {r['source']} | {r['auroc']:.3f} | "
+                          f"{r['ap']:.3f} | {r['error_rate']:.4f} |")
+        sp = pd.DataFrame(spatial)
+        if len(sp):
+            sp.to_csv(sd / "error_map_eval.csv", index=False)
+            md += ["", "Mean per dataset: " + ", ".join(
+                f"{d} AUROC {g['auroc'].mean():.3f} / AP {g['ap'].mean():.3f}" for d, g in sp.groupby("dataset")), ""]
+    else:  # every GT candidate, from scripts/assess_stability.py
+        md += ["## Critic error maps vs true error (every GT candidate with any error; out-of-fold critics)", "",
+               "| dataset | candidates | AUROC mean (median) | AP mean (median) | error prevalence |",
+               "|---|---:|---:|---:|---:|"]
+        for ds in args.datasets:
+            f = sd / "stability" / f"{ds}_spatial_eval.csv"
+            if f.exists():
+                g = pd.read_csv(f).dropna(subset=["auroc"])
+                md.append(f"| {ds} | {len(g)} | {g['auroc'].mean():.3f} ({g['auroc'].median():.3f}) | "
+                          f"{g['ap'].mean():.3f} ({g['ap'].median():.3f}) | {g['error_rate'].mean():.4f} |")
+        md.append("")
     md += ["## ROI triage (priority = mean estimated error of the ROI's candidates)", ""]
     for ds in args.datasets:
         stats, queue = triage(ds, sd)

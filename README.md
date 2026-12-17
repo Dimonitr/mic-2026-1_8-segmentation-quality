@@ -9,10 +9,12 @@ Method and results: [REPORT.md](REPORT.md).
 ## How it works (one paragraph)
 
 Per dataset we train two small networks on the provided ground truth, strictly held-out
-(leave-one-volume-out for 3D, leave-one-batch-out for Cryo-FIB):
+(leave-one-volume-out for 3D; for Cryo-FIB, 7 folds that keep every physical lamella in one fold,
+because the same lamella was imaged in several batches):
 a **reference segmenter** (image → segmentation) and a **critic** (image + candidate → corrected
-segmentation). A candidate is scored by its agreement with both, plus a few classical image/shape
-features, and a small linear ranker (fit on the same held-out folds) turns these into one score.
+segmentation). A candidate is scored by its agreement with both, plus training-free features
+(classical image/shape features, how well the mask labels explain the image intensities, and how
+plausible its shapes are compared with the training GT), and a small linear ranker (fit on the same held-out folds) turns these into one score.
 The critic's output also gives a per-voxel error map, and the mean estimated error of an ROI's
 candidates gives its review priority.
 
@@ -24,6 +26,9 @@ src/segqual/
   reference_seg.py   configs, folds, MONAI / segmentation-models-pytorch networks, inference, scoring
   pipeline.py        per-candidate scoring: reference, critic, single-mask image/shape features
   image_morph.py     classical image-alignment and morphology features
+  intensity_fit.py   mutual information between mask labels and image channels
+  shape_prior.py     vesicle (Cryo-ET) and layout (Cryo-FIB) shape priors, refit per held-out fold
+  splits.py          Cryo-FIB lamella-grouped folds (splits/cryofib_lamella_groups.csv)
   final_ranker.py    final per-dataset scorers (pairwise ranker / critic Dice)
   ranking.py         within-sample standardisation, pairwise ranker, ranking metrics
   export.py          challenge CSVs ("file" column only, best -> worst per ROI)
@@ -31,13 +36,17 @@ src/segqual/
 scripts/
   train_reference.py     train one fold (or all) of the reference segmenter or, with --critic, the critic
   score_candidates.py    score all candidates of a dataset (also: ranking-only mode for new data)
+  compute_prior_features.py  intensity-fit features and shape statistics (CPU)
   fit_final_ranker.py    out-of-fold evaluation, final fit, export of the ranking CSVs
+  apply_final_ranker.py  rank new data with the fitted scorers
+  ablate_priors.py       feature-set ablation with nested selection
+  make_cryofib_groups.py detect repeated Cryo-FIB lamellae and build the folds (output is tracked)
   evaluate_review.py     error-map evaluation and review queues
   assess_stability.py    augmentation-consistency check + error maps on all GT candidates (GPU)
   evaluate_stability.py  analysis of the above (CPU)
   make_report_figures.py figures in report_figures/
   run_phase4.sbatch      the full pipeline as one sequential SLURM job
-models/final_rankers/    fitted final scorers (JSON)
+models/final_rankers/    fitted final scorers (JSON) + GT shape statistics for the priors
 submission/final/        submitted rankings: <dataset>_ranking.csv and <dataset>/<ROI>.csv
 ```
 
@@ -69,14 +78,21 @@ Held-out Cryo-FIB set (a directory with `data.csv` in the same format as the tra
 `key.csv` is not needed):
 
 ```bash
+# GPU: reference + critic scores for every candidate
 python -u scripts/score_candidates.py --dataset cryofib --data-root /path/to/heldout_cryofib \
-    --ensemble-all --apply-ranker models/final_rankers/cryofib.json \
-    --output-dir outputs/heldout --export-dir submission/heldout
+    --ensemble-all --output-dir outputs/heldout
+# CPU: intensity-fit features and shape statistics
+python -u scripts/compute_prior_features.py --dataset cryofib --data-root /path/to/heldout_cryofib \
+    --output-dir outputs/heldout/features
+# CPU, seconds: final scores and ranking CSVs
+python scripts/apply_final_ranker.py --dataset cryofib --scores-dir outputs/heldout \
+    --export-dir submission/heldout
 ```
 
 The same works for new Cryo-ET or sCT volumes (`--dataset cryoet|sct`, same directory layout as
 the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and one CSV per ROI) plus
-`outputs/heldout/<dataset>_candidate_scores.csv` with every per-candidate score.
+`outputs/heldout/<dataset>_final_scores.csv` with every per-candidate score.
+(sCT needs only the first step's critic Dice; the last step handles that too.)
 
 ## B. Full training with held-out cross-validation
 
@@ -107,17 +123,24 @@ the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and on
    for ds in cryofib cryoet sct; do OMP_NUM_THREADS=5 python -u scripts/score_candidates.py --dataset $ds > out/score_$ds.log 2>&1 & done; wait
    ```
 
-3. **Fit, evaluate, export** (CPU, seconds):
+3. **Training-free features** (CPU, ~10–30 min per dataset with 16 cores):
 
    ```bash
+   for ds in cryofib cryoet sct; do python -u scripts/compute_prior_features.py --dataset $ds --workers 16; done
+   ```
+
+4. **Fit, evaluate, export** (CPU, seconds to minutes):
+
+   ```bash
+   python scripts/ablate_priors.py --datasets cryofib cryoet   # optional: feature-set ablation
    python scripts/fit_final_ranker.py --export-dir submission/final
    python scripts/evaluate_review.py
    python scripts/make_report_figures.py
    ```
 
-`sbatch scripts/run_phase4.sbatch all` runs steps 1–3 sequentially in a single job.
+`sbatch scripts/run_phase4.sbatch all` runs steps 1–4 sequentially in a single job.
 
-4. **Optional: augmentation-consistency check and error maps on every GT candidate** (GPU, ~5 min):
+5. **Optional: augmentation-consistency check and error maps on every GT candidate** (GPU, ~5 min):
 
    ```bash
    for ds in cryoet sct cryofib; do python -u scripts/assess_stability.py --dataset $ds > out/stability_$ds.log 2>&1 & done; wait

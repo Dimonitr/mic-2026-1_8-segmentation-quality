@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 
 from .ranking import fit_pairwise_ranker, standardize_within_sample
+from .splits import add_cv_group_column
 
 CRIT = ["crit_soft_dice", "crit_hard_dice", "crit_conf_dice", "crit_fp_frac", "crit_fn_frac", "crit_neg_err_frac"]
 REF_2D = ["ref_soft_dice", "ref_hard_dice", "ref_conf_dice", "ref_neg_err_frac",
@@ -46,16 +47,26 @@ class FinalSpec:
     features: List[str] = field(default_factory=list)
     standardize: str = "global"  # "global" | "within"
     target: str = "gt_dice"  # "gt_dice" | "is_proofread"
-    group_col: str = "sample_id"  # CV grouping for out-of-fold evaluation
+    group_col: str = "cv_group"  # CV grouping for out-of-fold evaluation (segqual.splits)
     l2: float = 1.0
 
 
+# Training-free intensity fit (segqual.intensity_fit) and GT shape priors (segqual.shape_prior).
+HIST = ["nmi_int", "mib_int", "xmi_joint", "js_int"]
+PRIOR_3D = ["sp_pass_frac_comp", "sp_pass_frac_vox", "sp_neg_small_log", "sp_neg_large_vox_frac",
+            "sp_neg_dxy_w1", "sp_neg_dxy_logratio", "sp_psi_median"]
+PRIOR_2D = ["lp_neg_frac_z", "lp_neg_rare_adj", "lp_neg_adj_l1", "lp_neg_profile_l1",
+            "lp_neg_ncc_z", "lp_neg_small_frag", "lp_crack_in_lamella"]
+
+# Base features + intensity fit + shape priors (scripts/ablate_priors.py: on Cryo-FIB better than the
+# base set on Spearman, Top-1 and MRR; on Cryo-ET equal Spearman/Top-1, MRR 0.700 -> 0.667).
 SPECS: Dict[str, FinalSpec] = {
     "sct": FinalSpec(kind="column", column="crit_soft_dice"),
-    "cryoet": FinalSpec(kind="pairwise", features=CRIT + SHAPE_3D, standardize="global", group_col="sample_id"),
-    "cryofib": FinalSpec(kind="pairwise", features=CRIT_2D + REF_2D + SHAPE_2D, standardize="within",
-                         target="is_proofread", group_col="batch_id"),
+    "cryoet": FinalSpec(kind="pairwise", features=CRIT + SHAPE_3D + HIST + PRIOR_3D, standardize="global"),
+    "cryofib": FinalSpec(kind="pairwise", features=CRIT_2D + REF_2D + SHAPE_2D + HIST + PRIOR_2D, standardize="within",
+                         target="is_proofread"),
 }
+BASE_FEATURES = {"cryoet": CRIT + SHAPE_3D, "cryofib": CRIT_2D + REF_2D + SHAPE_2D}
 
 
 def _with_target(df: pd.DataFrame, spec: FinalSpec) -> pd.DataFrame:
@@ -95,12 +106,26 @@ def predict(df: pd.DataFrame, model: dict) -> pd.Series:
     if spec.kind == "column":
         return df[spec.column].astype(float)
     feats = model["features"]
+    missing = [f for f in feats if f not in df.columns]
+    if missing:
+        raise KeyError(f"Model needs features missing from the table: {missing}. Intensity-fit / shape-prior "
+                       "features come from scripts/compute_prior_features.py; use scripts/apply_final_ranker.py.")
     x = _design(df, feats, spec, model["stats"])
     return pd.Series(x.to_numpy() @ np.array([model["weights"][c] for c in feats]), index=df.index)
 
 
-def out_of_fold(df: pd.DataFrame, spec: FinalSpec) -> pd.Series:
-    """Leave-one-group-out predictions on GT rows (NaN elsewhere)."""
+def _needs_prior(spec: FinalSpec, ctx) -> bool:
+    return ctx is not None and any(f in ctx.features for f in spec.features)
+
+
+def out_of_fold(df: pd.DataFrame, spec: FinalSpec, ctx=None) -> pd.Series:
+    """Leave-one-group-out predictions on GT rows (NaN elsewhere).
+
+    ctx (shape_prior.PriorContext): when the spec uses GT-fitted shape-prior features, they are
+    recomputed per held-out group so that neither the held-out GT nor a row's own GT is in its prior.
+    """
+    if spec.group_col not in df.columns:
+        df = add_cv_group_column(df, spec.group_col)
     gt = df[df["gt_dice"].notna()]
     oof = pd.Series(np.nan, index=df.index)
     if spec.kind == "column":
@@ -108,8 +133,11 @@ def out_of_fold(df: pd.DataFrame, spec: FinalSpec) -> pd.Series:
         return oof
     for g in sorted(gt[spec.group_col].astype(str).unique()):
         te = gt[spec.group_col].astype(str) == g
-        model = fit(gt[~te], spec)
-        oof.loc[gt.index[te]] = predict(gt[te], model).to_numpy()
+        tr, ts = gt[~te], gt[te]
+        if _needs_prior(spec, ctx):
+            tr, ts = ctx.add(tr, {g}), ctx.add(ts, {g})
+        model = fit(tr, spec)
+        oof.loc[gt.index[te]] = predict(ts, model).to_numpy()
     return oof
 
 
