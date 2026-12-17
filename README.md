@@ -72,9 +72,25 @@ passed as `--data-root` (default: `../1.8 Datasets`):
 
 ## A. Ranking only, with our trained models
 
-Download the trained checkpoints (reference + critic, ~2 GB) from **TODO: link** and unpack them so
-that `outputs/phase4/models/<dataset>/fold*.pt` and `outputs/phase4/critic_models/<dataset>/fold*.pt`
-exist. A GPU is recommended (CPU works, slowly).
+Download the trained checkpoints (reference + critic networks, all folds) from the
+[v1.0 release](https://github.com/Dimonitr/mic-2026-1_8-segmentation-quality/releases/tag/v1.0)
+(one archive per dataset: Cryo-ET 0.5 GB, sCT 0.2 GB, Cryo-FIB 1.4 GB) and unpack them into
+`outputs/phase4/`:
+
+```bash
+mkdir -p outputs/phase4
+for ds in cryoet sct cryofib; do
+  curl -L -o checkpoints_$ds.tar \
+    https://github.com/Dimonitr/mic-2026-1_8-segmentation-quality/releases/download/v1.0/checkpoints_$ds.tar
+done
+curl -LO https://github.com/Dimonitr/mic-2026-1_8-segmentation-quality/releases/download/v1.0/SHA256SUMS
+sha256sum -c SHA256SUMS
+for ds in cryoet sct cryofib; do tar -xf checkpoints_$ds.tar -C outputs/phase4; done
+```
+
+This gives `outputs/phase4/models/<dataset>/fold*.pt` and `outputs/phase4/critic_models/<dataset>/fold*.pt`
+(Cryo-FIB: the lamella-grouped folds). The fitted final scorers are already in `models/final_rankers/`.
+A GPU is recommended (CPU works, slowly).
 
 Held-out Cryo-FIB set (a directory with `data.csv` in the same format as the training set;
 `key.csv` is not needed):
