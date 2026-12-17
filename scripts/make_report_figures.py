@@ -308,7 +308,9 @@ def main():
     ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "phase4"))
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
     ap.add_argument("--out-dir", default=str(REPO_ROOT / "report_figures"))
+    ap.add_argument("--dpi", type=int, default=130, help="e.g. 200 for slides")
     args = ap.parse_args()
+    plt.rcParams["savefig.dpi"] = args.dpi
     sd, dr, out = Path(args.scores_dir), Path(args.data_root), Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     fig_results(sd, out)
