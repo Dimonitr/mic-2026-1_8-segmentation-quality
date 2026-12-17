@@ -1,16 +1,16 @@
 # Final scorers — out-of-fold results on the GT subsets
 
-## cryoet — pairwise ranker, 16 features, global standardization, target `gt_dice`, held-out groups = `sample_id`
+## cryoet — pairwise ranker, 27 features, global standardization, target `gt_dice`, held-out groups = `cv_group`
 
 | score | Spearman | Top-1 | MRR | selected Dice (oracle / random) |
 |---|---:|---:|---:|---|
-| `final_oof` | 0.824 | 0.400 | 0.700 | 0.8782 (0.8867 / 0.8427) |
+| `final_oof` | 0.824 | 0.400 | 0.667 | 0.8782 (0.8867 / 0.8427) |
 | `crit_soft_dice` | 0.710 | 0.000 | 0.383 | 0.8660 (0.8867 / 0.8427) |
 | `ref_soft_dice` | 0.462 | 0.000 | 0.257 | 0.8648 (0.8867 / 0.8427) |
 | `region_texture_r2` | 0.210 | 0.000 | 0.273 | 0.8365 (0.8867 / 0.8427) |
 | `mean_pairwise_dice` *(consensus, reference only)* | 0.819 | 0.400 | 0.600 | 0.8789 (0.8867 / 0.8427) |
 
-Largest weights (fit on all GT): `crit_soft_dice` +0.195, `crit_hard_dice` +0.193, `crit_conf_dice` +0.156, `crit_neg_err_frac` +0.146, `morph_stability` +0.109, `neg_speckle_area_frac` +0.080
+Largest weights (fit on all GT): `crit_soft_dice` +0.198, `crit_hard_dice` +0.195, `crit_conf_dice` +0.160, `crit_neg_err_frac` +0.149, `morph_stability` +0.095, `crit_fn_frac` -0.073
 
 ## sct — `crit_soft_dice`
 
@@ -22,14 +22,14 @@ Largest weights (fit on all GT): `crit_soft_dice` +0.195, `crit_hard_dice` +0.19
 | `region_texture_r2` | 0.067 | 0.500 | 0.667 | 0.8314 (0.9239 / 0.8697) |
 | `mean_pairwise_dice` *(consensus, reference only)* | 0.756 | 0.000 | 0.417 | 0.8906 (0.9239 / 0.8697) |
 
-## cryofib — pairwise ranker, 27 features, within standardization, target `is_proofread`, held-out groups = `batch_id`
+## cryofib — pairwise ranker, 38 features, within standardization, target `is_proofread`, held-out groups = `cv_group`
 
 | score | Spearman | Top-1 | MRR | selected Dice (oracle / random) |
 |---|---:|---:|---:|---|
-| `final_oof` | 0.589 | 0.651 | 0.793 | 0.9895 (1.0000 / 0.9603) |
-| `crit_soft_dice` | 0.374 | 0.160 | 0.489 | 0.9823 (1.0000 / 0.9603) |
-| `ref_soft_dice` | 0.385 | 0.231 | 0.525 | 0.9801 (1.0000 / 0.9603) |
+| `final_oof` | 0.521 | 0.639 | 0.787 | 0.9890 (1.0000 / 0.9603) |
+| `crit_soft_dice` | 0.348 | 0.189 | 0.496 | 0.9804 (1.0000 / 0.9603) |
+| `ref_soft_dice` | 0.196 | 0.172 | 0.485 | 0.9661 (1.0000 / 0.9603) |
 | `region_texture_r2` | 0.262 | 0.621 | 0.763 | 0.9680 (1.0000 / 0.9603) |
 | `mean_pairwise_dice` *(consensus, reference only)* | 0.551 | 0.272 | 0.554 | 0.9857 (1.0000 / 0.9603) |
 
-Largest weights (fit on all GT): `region_texture_r2` +0.258, `crit_dice_c1` -0.099, `neg_boundary_roughness` -0.087, `neg_frag_log` +0.083, `neg_speckle_area_frac` +0.081, `crit_dice_c2` +0.079
+Largest weights (fit on all GT): `region_texture_r2` +0.204, `xmi_joint` +0.120, `nmi_int` +0.102, `crit_dice_c2` +0.089, `crit_dice_c1` -0.078, `neg_boundary_roughness` -0.077

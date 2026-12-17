@@ -1,7 +1,7 @@
 # Video: Challenge 1.8, segmentation quality without ground truth (2.5 min)
 
 Seven slides, about 365 spoken words (about 150 words per minute).
-Values in **[brackets]** are placeholders until the retrained Cryo-FIB scorer is refit.
+Numbers are the leak-free out-of-fold results (lamella-grouped Cryo-FIB folds). **[link]** and team names are still to fill in.
 
 ---
 
@@ -60,12 +60,12 @@ Values in **[brackets]** are placeholders until the retrained Cryo-FIB scorer is
 - Visual: `../report_figures/fig1_results.png` (regenerated after refit)
 - Cryo-ET: Spearman 0.82, best mask first in 2 of 5 tomograms
 - sCT: best mask first in 2 of 2 volumes
-- Cryo-FIB: proofread mask first in **[xx]%** of images (consensus: 27%)
+- Cryo-FIB: proofread mask first in **64%** of images (consensus: 27%)
 
 **Narration (60 words)**
 > All numbers are measured on held-out data that the networks never saw. On Cryo-ET our ranking
 > correlates 0.82 with the true quality. On synchrotron CT the best mask is ranked first in both
-> labelled volumes. On Cryo-FIB we put the human-proofread mask first in [xx] percent of images,
+> labelled volumes. On Cryo-FIB we put the human-proofread mask first in 64 percent of images,
 > where voting manages only 27 percent.
 
 ---
@@ -74,7 +74,7 @@ Values in **[brackets]** are placeholders until the retrained Cryo-FIB scorer is
 
 **On slide**
 - Visual: `../report_figures/fig3_cryoet_error_maps.png`
-- Error map vs true error, over all labelled candidates. AUROC: Cryo-ET 0.98 · sCT 0.97 · Cryo-FIB **[0.99]**
+- Error map vs true error, over all labelled candidates. AUROC: Cryo-ET 0.98 · sCT 0.97 · Cryo-FIB **0.99** (AP 0.45)
 - Same Dice, opposite damage: eroded rims vs dilated halos
 
 **Narration (48 words)**
@@ -88,12 +88,12 @@ Values in **[brackets]** are placeholders until the retrained Cryo-FIB scorer is
 
 **On slide**
 - Visual: `../report_figures/fig5_review_queue.png` (left panel) + bottom row of `fig6`
-- Cryo-FIB: top 20% of the queue holds **[61]%** of all errors
+- Cryo-FIB: top 20% of the queue holds **65%** of all errors
 - sCT WL006: 8 of 10 pipelines failed, flagged first; the 2 good masks are still ranked on top
 
 **Narration (50 words)**
 > Finally, a review queue. Images where most candidates look wrong go to the expert first. On
-> Cryo-FIB, the top 20 percent of the queue contains [61] percent of all errors. On synchrotron CT
+> Cryo-FIB, the top 20 percent of the queue contains 65 percent of all errors. On synchrotron CT
 > it flags a volume where eight of ten pipelines failed, while still picking the two good masks.
 
 ---
