@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 
 from .ranking import fit_pairwise_ranker, standardize_within_sample
+from .splits import add_cv_group_column
 
 CRIT = ["crit_soft_dice", "crit_hard_dice", "crit_conf_dice", "crit_fp_frac", "crit_fn_frac", "crit_neg_err_frac"]
 REF_2D = ["ref_soft_dice", "ref_hard_dice", "ref_conf_dice", "ref_neg_err_frac",
@@ -46,15 +47,15 @@ class FinalSpec:
     features: List[str] = field(default_factory=list)
     standardize: str = "global"  # "global" | "within"
     target: str = "gt_dice"  # "gt_dice" | "is_proofread"
-    group_col: str = "sample_id"  # CV grouping for out-of-fold evaluation
+    group_col: str = "cv_group"  # CV grouping for out-of-fold evaluation (segqual.splits)
     l2: float = 1.0
 
 
 SPECS: Dict[str, FinalSpec] = {
     "sct": FinalSpec(kind="column", column="crit_soft_dice"),
-    "cryoet": FinalSpec(kind="pairwise", features=CRIT + SHAPE_3D, standardize="global", group_col="sample_id"),
+    "cryoet": FinalSpec(kind="pairwise", features=CRIT + SHAPE_3D, standardize="global"),
     "cryofib": FinalSpec(kind="pairwise", features=CRIT_2D + REF_2D + SHAPE_2D, standardize="within",
-                         target="is_proofread", group_col="batch_id"),
+                         target="is_proofread"),
 }
 
 
@@ -101,6 +102,8 @@ def predict(df: pd.DataFrame, model: dict) -> pd.Series:
 
 def out_of_fold(df: pd.DataFrame, spec: FinalSpec) -> pd.Series:
     """Leave-one-group-out predictions on GT rows (NaN elsewhere)."""
+    if spec.group_col not in df.columns:
+        df = add_cv_group_column(df, spec.group_col)
     gt = df[df["gt_dice"].notna()]
     oof = pd.Series(np.nan, index=df.index)
     if spec.kind == "column":

@@ -88,11 +88,24 @@ class TestFoldsAndNormalization(unittest.TestCase):
             self.assertNotIn(f["val"][0], f["train"])
             self.assertTrue(all(r.gt_path is not None for r in f["train"]))
 
-    def test_leave_one_batch_out(self):
-        recs = [_rec(f"img{i}", batch=f"batch_0{i % 3 + 1}", ds="cryofib") for i in range(9)]
-        for f in make_folds(recs, "cryofib"):
-            self.assertTrue(all(r.batch_id == f["held_out_key"] for r in f["val"]))
-            self.assertTrue(all(r.batch_id != f["held_out_key"] for r in f["train"]))
+    def test_cryofib_folds_follow_lamella_groups(self):
+        from segqual.splits import CRYOFIB_GROUPS_CSV
+
+        groups = pd.read_csv(CRYOFIB_GROUPS_CSV, dtype=str)
+        self.assertEqual(len(groups), 169)
+        # a physical lamella never spans two folds (otherwise near-copies leak into training)
+        self.assertTrue((groups.groupby("lamella_group")["cv_fold"].nunique() == 1).all())
+        fold_of = dict(zip(groups["sample_id"], groups["cv_fold"]))
+        recs = [_rec(s, batch=b, ds="cryofib") for s, b in zip(groups["sample_id"], groups["batch_id"])]
+        folds = make_folds(recs, "cryofib")
+        self.assertEqual(len(folds), groups["cv_fold"].nunique())
+        for f in folds:
+            self.assertTrue(all(fold_of[r.sample_id] == f["held_out_key"] for r in f["val"]))
+            self.assertTrue(all(fold_of[r.sample_id] != f["held_out_key"] for r in f["train"]))
+
+    def test_cryofib_unknown_gt_sample_raises(self):
+        with self.assertRaises(KeyError):
+            make_folds([_rec("img_9999", batch="batch_01", ds="cryofib")], "cryofib")
 
     def test_normalize_range(self):
         img = np.random.default_rng(0).normal(100, 20, (4, 64, 64)).astype(np.float32)
