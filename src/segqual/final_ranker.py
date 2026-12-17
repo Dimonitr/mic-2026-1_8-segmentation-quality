@@ -51,12 +51,22 @@ class FinalSpec:
     l2: float = 1.0
 
 
+# Training-free intensity fit (segqual.intensity_fit) and GT shape priors (segqual.shape_prior).
+HIST = ["nmi_int", "mib_int", "xmi_joint", "js_int"]
+PRIOR_3D = ["sp_pass_frac_comp", "sp_pass_frac_vox", "sp_neg_small_log", "sp_neg_large_vox_frac",
+            "sp_neg_dxy_w1", "sp_neg_dxy_logratio", "sp_psi_median"]
+PRIOR_2D = ["lp_neg_frac_z", "lp_neg_rare_adj", "lp_neg_adj_l1", "lp_neg_profile_l1",
+            "lp_neg_ncc_z", "lp_neg_small_frag", "lp_crack_in_lamella"]
+
+# Base features + intensity fit + shape priors (scripts/ablate_priors.py: on Cryo-FIB better than the
+# base set on Spearman, Top-1 and MRR; on Cryo-ET equal Spearman/Top-1, MRR 0.700 -> 0.667).
 SPECS: Dict[str, FinalSpec] = {
     "sct": FinalSpec(kind="column", column="crit_soft_dice"),
-    "cryoet": FinalSpec(kind="pairwise", features=CRIT + SHAPE_3D, standardize="global"),
-    "cryofib": FinalSpec(kind="pairwise", features=CRIT_2D + REF_2D + SHAPE_2D, standardize="within",
+    "cryoet": FinalSpec(kind="pairwise", features=CRIT + SHAPE_3D + HIST + PRIOR_3D, standardize="global"),
+    "cryofib": FinalSpec(kind="pairwise", features=CRIT_2D + REF_2D + SHAPE_2D + HIST + PRIOR_2D, standardize="within",
                          target="is_proofread"),
 }
+BASE_FEATURES = {"cryoet": CRIT + SHAPE_3D, "cryofib": CRIT_2D + REF_2D + SHAPE_2D}
 
 
 def _with_target(df: pd.DataFrame, spec: FinalSpec) -> pd.DataFrame:

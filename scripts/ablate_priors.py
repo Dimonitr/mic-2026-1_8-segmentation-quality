@@ -2,7 +2,7 @@
 """Do intensity-fit and shape-prior features improve the final scorer? (CPU, minutes)
 
 Pre-declared variants (fixed before looking at results):
-  base         current final ranker features (final_ranker.SPECS)
+  base         final ranker features before this study (final_ranker.BASE_FEATURES)
   +hist        base + compact intensity-fit set (HIST)
   +prior       base + GT shape-prior features
   +hist+prior  base + both
@@ -37,13 +37,12 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from segqual.final_ranker import SPECS, SHAPE_2D, SHAPE_3D, fit, out_of_fold, predict  # noqa: E402
+from segqual.final_ranker import BASE_FEATURES, HIST, SPECS, SHAPE_2D, SHAPE_3D, fit, out_of_fold, predict  # noqa: E402
 from segqual.intensity_fit import INTENSITY_FEATURES  # noqa: E402
 from segqual.ranking import evaluate_scoring_columns  # noqa: E402
 from segqual.shape_prior import PRIOR_FEATURES, PriorContext  # noqa: E402
 from segqual.splits import add_cv_group_column  # noqa: E402
 
-HIST = ["nmi_int", "mib_int", "xmi_joint", "js_int"]
 
 
 def load(ds: str, scores_dir: Path, feat_dir: Path) -> pd.DataFrame:
@@ -56,7 +55,7 @@ def load(ds: str, scores_dir: Path, feat_dir: Path) -> pd.DataFrame:
 
 
 def variants(ds: str, has_prior: bool) -> dict:
-    base = list(SPECS[ds].features)
+    base = list(BASE_FEATURES[ds])
     v = {"base": base, "+hist": base + HIST}
     if has_prior:
         v["+prior"] = base + PRIOR_FEATURES[ds]
