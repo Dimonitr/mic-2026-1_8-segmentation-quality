@@ -9,6 +9,8 @@ derived from the reference network alone (out-of-fold probability maps saved by
                   unsure, regardless of the candidate ("hard regions")
   * disagreement  |m - p| (binary) or 1 - p[label(m)] (multi-class): where the candidate differs
                   from the reference
+  * boundary      exp(-d / 2), d = in-plane distance to the candidate's own class boundary: a
+                  trivial baseline (errors sit on boundaries), to check that uncertainty adds to it
 
 Same protocol as the critic error-map evaluation (segqual.stability.spatial_error_eval): 3D on
 every 4th slice inside the candidate/reference foreground dilated by 3 voxels; 2D on the whole
@@ -44,6 +46,20 @@ def read_slices(path, multiclass: bool, z_step: int):
         n = len(f.pages)
         arr = f.asarray(key=list(range(0, n, z_step))) if n > 1 else f.asarray()
     return _normalize_mask(arr, multiclass)
+
+
+def boundary_map(mask: np.ndarray, scale: float = 2.0) -> np.ndarray:
+    """exp(-distance to the nearest label change), per 2D slice (no GT, no network)."""
+    m = mask if mask.ndim == 3 else mask[None]
+    out = np.empty(m.shape, np.float32)
+    for k, s in enumerate(m):
+        edge = np.zeros(s.shape, bool)
+        edge[1:] |= s[1:] != s[:-1]
+        edge[:-1] |= s[1:] != s[:-1]
+        edge[:, 1:] |= s[:, 1:] != s[:, :-1]
+        edge[:, :-1] |= s[:, 1:] != s[:, :-1]
+        out[k] = np.exp(-ndi.distance_transform_edt(~edge) / scale) if edge.any() else 0.0
+    return out if mask.ndim == 3 else out[0]
 
 
 def reference_maps(prob: np.ndarray, mask: np.ndarray, multiclass: bool):
@@ -91,9 +107,11 @@ def main():
                 roi = None if mc else ndi.binary_dilation((m > 0) | ref_fg, iterations=3)
                 r_unc = compute_spatial_error_metrics(unc, err, roi_mask=roi)
                 r_dis = compute_spatial_error_metrics(dis, err, roi_mask=roi)
+                r_bnd = compute_spatial_error_metrics(boundary_map(m), err, roi_mask=roi)
                 rows.append({"sample_id": rec.sample_id, "candidate": cand,
                              "unc_auroc": r_unc["auroc"], "unc_ap": r_unc["ap"],
                              "dis_auroc": r_dis["auroc"], "dis_ap": r_dis["ap"],
+                             "bnd_auroc": r_bnd["auroc"], "bnd_ap": r_bnd["ap"],
                              "error_rate": float(err[roi].mean() if roi is not None else err.mean())})
                 errs.append(float(err.mean()))
                 uncs = unc
@@ -109,6 +127,7 @@ def main():
         c = pd.read_csv(crit, dtype={"candidate": str}) if crit.is_file() else None
         md += [f"## {ds} ({len(df)} candidates, {df.sample_id.nunique()} GT ROIs)", "",
                "| map (no GT) | AUROC mean | AP mean |", "|---|---:|---:|",
+               f"| candidate's own boundary (trivial baseline, no network) | {df.bnd_auroc.mean():.3f} | {df.bnd_ap.mean():.3f} |",
                f"| reference uncertainty (hard regions) | {df.unc_auroc.mean():.3f} | {df.unc_ap.mean():.3f} |",
                f"| reference disagreement with the candidate | {df.dis_auroc.mean():.3f} | {df.dis_ap.mean():.3f} |"]
         if c is not None:

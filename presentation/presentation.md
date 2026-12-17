@@ -20,13 +20,15 @@ design, restructure it to the story below, and add the new visuals.
 2. **A reference segmenter.** We have no access to the models that made the candidates, but they are
    ML models with the usual pitfalls, so we trained our own small U-Net per dataset as a stand-in.
    Our hypothesis: where it is unsure, the other models are likely to fail too. **We tested this and
-   it holds only weakly** (uncertainty AUROC 0.65 Cryo-ET, 0.51 sCT). What does work is its
-   *disagreement* with a candidate (AUROC 0.95). The reference is replaceable: a lab can plug in its
-   own production model.
+   it does not hold**: on all three datasets its uncertainty is no better than a trivial map of the
+   candidate's own boundaries (AUROC 0.65 vs 0.68 Cryo-ET, 0.51 vs 0.79 sCT, 0.91 vs 0.98 Cryo-FIB,
+   the last one on real model outputs). What does work is its *disagreement* with a candidate
+   (AUROC 0.95–0.96). The reference is replaceable: a lab can plug in its own production model.
 3. **A critic.** Spotting an error given the image and a mask is easier than segmenting from scratch,
    and it is exactly what this challenge asks. The critic sees image + one candidate, is trained on
    the labelled candidates, and returns a corrected mask: a Dice estimate and an error map for the
-   expert (AUROC 0.97–0.99; Cryo-ET average precision 0.87 vs 0.56 for the reference's disagreement).
+   expert (AUROC 0.98 Cryo-ET, 0.97 sCT; average precision 0.87 / 0.87 / 0.45 vs 0.56 / 0.78 / 0.40
+   for the reference's disagreement).
 
 Say the result of step 2 plainly: "we expected X, measured Y, and that is why the critic exists".
 This is a stronger story for scientific judges than an untested claim.
@@ -41,7 +43,7 @@ This is a stronger story for scientific judges than an untested claim.
 | 4 | Step 2: a reference model as a stand-in | `explainers/reference_maps_cryoet.png` | 0:55–1:20 |
 | 5 | Step 3: the critic | `explainers/flythrough_cryoet.gif` | 1:20–1:45 |
 | 6 | Ranking results | stat callouts 0.82 · 2/2 · 64% (voting 27%) | 1:45–2:05 |
-| 7 | Error maps on more examples | `explainers/gallery_cryofib.png` / `gallery_cryoet.png` if present, else `flythrough_sct.gif` | 2:05–2:20 |
+| 7 | Error maps on more examples | `explainers/gallery_cryoet.png` (all 5 tomograms) and/or `gallery_cryofib.png` | 2:05–2:20 |
 | 8 | What to review first | Cryo-FIB queue curve (65% in top 20%) + WL006 | 2:20–2:35 |
 | 9 | Honest evaluation | leak (0.957 vs 0.833) + limits | 2:35–2:47 |
 | 10 | Summary / code link | existing closing slide | 2:47–2:52 |
@@ -57,9 +59,9 @@ This is a stronger story for scientific judges than an untested claim.
    > half of the images. But in 3D these priors rank poorly, and they cannot show where a mask is wrong.
 4. > We had no access to the models behind the candidates, but they are machine-learning models with
    > the usual pitfalls. So we trained our own small reference network per dataset as a stand-in,
-   > expecting its uncertain regions to be where the others fail. We measured it: uncertainty alone
-   > is a weak pointer. What works is where the reference disagrees with a candidate. Anyone can
-   > swap in their own production model here.
+   > expecting its uncertain regions to be where the others fail. We measured it: its uncertainty
+   > is no better than simply marking every boundary. What works is where the reference disagrees
+   > with a candidate. Anyone can swap in their own production model here.
 5. > The last step is a critic. Checking a mask against the image is easier than segmenting from
    > scratch, and it is exactly the task. The critic sees the image and one candidate and predicts
    > the corrected mask. That gives a quality estimate and a map of likely errors, here through the
@@ -86,10 +88,11 @@ About 400 words. If it runs long, shorten slide 7 first, then slide 2.
 | `mi_real_cryoet.png` | Same on a real Cryo-ET crop: eroded 0.08, GT 0.13, dilated 0.08 bits | Real data; crop-level numbers |
 | `vesicle_prior_cryoet.png` | Diameter histograms of eroded/dilated candidates vs training GT; distance to the prior | Honest twist: this tomogram's own GT (3.26 px) is farther from the prior than the eroded mask (1.90 px); dilated 5.56 px |
 | `layout_prior_cryofib.png` | Cryo-FIB ML mask (img_0136 A, Dice 0.72) putting vacuum at the top; vertical class profiles vs training GT | Good "reason an expert can check" example |
-| `reference_maps_cryoet.png` | Candidate · reference uncertainty (AUROC 0.65) · reference disagreement (0.95) · critic (0.98) · true error | The evidence for step 2 → step 3 |
+| `reference_maps_cryoet.png` | Candidate · reference uncertainty (AUROC 0.65) · reference disagreement (0.95) · critic (0.98) · true error | The evidence for step 2 → step 3; full table incl. trivial boundary baseline in `submission/reference_uncertainty_eval.md` / REPORT §2.1 |
 | `flythrough_cryoet.gif` | Z fly-through of CryoET024, eroded candidate: outlines, reference uncertainty overlay, critic error, true error (54 frames) | 8 MB; PowerPoint plays GIFs in slideshow |
 | `flythrough_sct.gif` | Same for the lowest-ranked sCT candidate of WL011 (cut-out tissue blocks) | 8 MB |
-| `gallery_cryofib.png`, `gallery_cryoet.png` | Several images per dataset: first choice, lowest-ranked mask, critic error, true error | Only present after the GPU step has been run on the cluster; skip if missing |
+| `gallery_cryoet.png` | All five labelled tomograms: lowest-ranked candidate, critic error, true error | Strongest "it generalises" visual |
+| `gallery_cryofib.png` | Four images from the top fifth of the review queue: first choice, lowest-ranked mask, critic error (aqua), true error | Columns 3–4 are near-perfect masks with little to flag; crop to columns 1–2 if space is tight |
 
 ### 0.4 Caveats to respect in the wording
 
@@ -97,9 +100,12 @@ About 400 words. If it runs long, shorten slide 7 first, then slide 2.
   on the real candidates of the labelled samples (plus the GT itself in 3D). Do not say it was "tuned
   on our model's mistakes". (Training a critic on a reference model's own errors, for settings with
   no labelled candidates, is a fair *future-work* idea, not something we did.)
-- **Reference uncertainty is a weak error pointer in 3D** (0.65 / 0.51). In 3D most candidate errors
-  are synthetic damage (erosion, dilation, cut-out blocks, specks) that does not follow image
-  difficulty. Present it as a tested hypothesis, not as the mechanism.
+- **Reference uncertainty is not an error pointer.** On every dataset it is no better than a trivial
+  map of the candidate's own boundaries, including Cryo-FIB, where the candidates are real model
+  outputs. Present it as a tested hypothesis that failed, not as the mechanism.
+- **Cryo-FIB error-map AUROC 0.99 must not be shown alone.** A trivial boundary map already scores
+  0.98 there (0.5% of pixels are wrong). Show AP instead: critic 0.45 vs 0.22 for the trivial map.
+  In 3D the AUROC is meaningful: 0.98 vs 0.68 (Cryo-ET), 0.97 vs 0.79 (sCT).
 - **Shared pitfalls cut both ways.** A reference that shares the candidates' biases rewards their
   shared mistakes, like voting: on Cryo-FIB, agreement with the reference finds the proofread mask
   in only 17% (chance 25%), the critic alone in 19%. The priors and the ranker fix this.
@@ -116,6 +122,8 @@ About 400 words. If it runs long, shorten slide 7 first, then slide 2.
 - Slide 7 still says "we tried DINOv2". Remove it (the repository no longer mentions it); justify
   the U-Net with "small structures, modality-specific statistics, trained on the data provided".
 - The leak / honest-evaluation slide is missing; add it back (slide 9 above).
+- Slides 14 and 16 show "0.99 error-map AUROC" for Cryo-FIB. Replace with "AP 0.45, twice a trivial
+  boundary map (0.22)", or drop the Cryo-FIB AUROC from the summary and keep 0.98 / 0.97 for 3D.
 - The voting comparison (64% vs 27%) disappeared; put it back on the ranking slide.
 - 16 slides is about 10 s per slide; aim for ~10 slides as above.
 - Slide 5, Cryo-FIB list: "Flags objects that are: class area fractions…" does not read; use
@@ -257,11 +265,11 @@ short.
   the same true Dice (0.804) and opposite damage: eroded (misses vesicle rims, top row) vs dilated
   (adds a halo and false blobs, bottom row). Columns: candidate, critic-estimated error (no GT),
   true error.
-- Callout: error-map AUROC over all labelled candidates: Cryo-ET 0.98 · sCT 0.97 · Cryo-FIB 0.99.
+- Callout: error-map AUROC over all labelled candidates: Cryo-ET 0.98 · sCT 0.97 (Cryo-FIB: AP 0.45, twice a trivial boundary map).
 
 > A score alone is not enough for an expert, so the critic also shows where a mask is wrong. These
 > two vesicle masks have the same Dice but opposite damage: missing rims and added halos. The
-> estimated error map matches the true error, with AUROC of 0.97 to 0.99.
+> estimated error map matches the true error, with an area under the ROC curve of 0.98 in 3D.
 
 ### Slide 6 · What to review first (1:50–2:10)
 
@@ -318,7 +326,9 @@ numbers that are not here.
 
 **Error maps vs true error** (every labelled candidate): AUROC / AP = Cryo-ET 0.98 / 0.87 (40
 candidates), sCT 0.97 / 0.87 (20), Cryo-FIB 0.99 / 0.45 (507; only 0.5% of pixels are wrong, so AP
-is the harder number).
+is the harder number). Trivial baseline (closeness to the candidate's own class boundary, no network):
+Cryo-ET 0.68 / 0.11, sCT 0.79 / 0.41, Cryo-FIB 0.98 / 0.22. Reference uncertainty: 0.65 / 0.11,
+0.51 / 0.20, 0.91 / 0.16. Reference disagreement: 0.95 / 0.56, 0.95 / 0.78, 0.96 / 0.40.
 
 **Critic's estimated Dice vs true Dice** (Pearson r): Cryo-ET 0.83, sCT 0.92, Cryo-FIB 0.76.
 

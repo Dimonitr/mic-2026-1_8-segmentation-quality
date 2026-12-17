@@ -53,15 +53,25 @@ tell them apart reliably.
 
 **Is the reference's uncertainty a map of hard regions?** One reason to have a reference network is
 that candidates from unknown ML models should fail where any model struggles, so the reference's
-low-confidence regions could point to their errors. We tested this on every 3D GT candidate with the
-protocol of Section 3.2 (`scripts/evaluate_reference_uncertainty.py`). The reference's uncertainty
-(1 − |2p − 1|) points to candidate errors only weakly: AUROC 0.65 on Cryo-ET and 0.51 on sCT. Its
-*disagreement* with the candidate does much better (0.95 on both), and the critic better still
-(0.98 / 0.97, with far higher average precision: 0.87 vs 0.56 on Cryo-ET). Most 3D candidate errors
-are synthetic damage (erosion, dilation, cut-out blocks, specks) that does not follow image
-difficulty, which limits this test; the Cryo-FIB candidates are real model outputs and the better
-test of the idea. In our pipeline the reference therefore serves as an independent opinion of what
-the image shows, not as an uncertainty estimate.
+low-confidence regions could point to their errors. We tested this on every GT candidate with the
+protocol of Section 3.2 (`scripts/evaluate_reference_uncertainty.py`), against a trivial baseline
+that needs no network: closeness to the candidate's own class boundary, since errors sit on
+boundaries.
+
+| AUROC / AP vs true error | Cryo-ET | sCT | Cryo-FIB |
+|---|---|---|---|
+| candidate's own boundary (trivial) | 0.68 / 0.11 | 0.79 / 0.41 | 0.98 / 0.22 |
+| reference uncertainty, 1 − \|2p − 1\| | 0.65 / 0.11 | 0.51 / 0.20 | 0.91 / 0.16 |
+| reference disagreement with the candidate | 0.95 / 0.56 | 0.95 / 0.78 | 0.96 / 0.40 |
+| critic error map | **0.98 / 0.87** | **0.97 / 0.87** | **0.99 / 0.45** |
+
+The reference's uncertainty does not beat the trivial boundary map on any dataset, including
+Cryo-FIB, whose candidates are real model outputs: it marks where *any* boundary is uncertain, not
+where *this* candidate is wrong. Its disagreement with the candidate is informative, and the critic
+is better still, most clearly in average precision. In our pipeline the reference therefore serves
+as an independent opinion of what the image shows, not as an uncertainty estimate. The table also
+shows why Cryo-FIB AUROC must be read with care: with 0.5% wrong pixels, the trivial map already
+reaches 0.98, and the critic's advantage shows in AP (0.45 vs 0.22).
 
 ![Reference uncertainty, disagreement and critic](presentation/figures/explainers/reference_maps_cryoet.png)
 
@@ -211,7 +221,10 @@ candidate** (out-of-fold critics; 40 Cryo-ET, 20 sCT and 507 Cryo-FIB ML masks),
 mean **AUROC 0.98 / AP 0.87 on Cryo-ET, 0.97 / 0.87 on sCT and 0.99 / 0.45 on Cryo-FIB**. 3D is
 evaluated on every 4th slice, inside a GT-free region around the candidate's and critic's
 foreground. Cryo-FIB is evaluated on the whole image, where only 0.5% of pixels are wrong, so its
-AUROC is flattered by easy background and AP is the more telling number.
+AUROC is flattered by easy background: a trivial map that only marks the candidate's own class
+boundaries reaches 0.98 (Section 2.1). AP is the telling number there, 0.45 for the critic vs 0.22
+for that baseline. In 3D the critic is far ahead of the trivial map (0.98 vs 0.68 on Cryo-ET,
+0.97 vs 0.79 on sCT).
 
 ![Cryo-ET error maps](report_figures/fig3_cryoet_error_maps.png)
 
