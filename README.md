@@ -73,7 +73,7 @@ pip install torch   # CUDA build matching your driver, see pytorch.org
 pip install -r requirements.txt
 ```
 
-Data: the three Zenodo records (24830753, 24831145, 24786597) unpacked under one directory,
+Data: the three Zenodo records (24830753, 24831145, 24786597; see [References](#references)) unpacked under one directory,
 passed as `--data-root` (default: `../1.8 Datasets`):
 
 ```
@@ -188,6 +188,60 @@ the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and on
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## References
+
+**Data**
+
+- Glynn C., Csondor R., Smith J., Pennington A., Grange M., Case M., Katsini A., Adebo D. *Test
+  segmentations of Synaptic Vesicles from Cryo-ET Images of Mouse Hippocampal Tissue.* Zenodo, 2025.
+  [doi:10.5281/zenodo.24830753](https://doi.org/10.5281/zenodo.24830753)
+- Glynn C., Smith J.L.R., Case M., Csöndör R., Katsini A., Sanita M.E., Glen T.S., Pennington A.,
+  Grange M. *A generalizable and targeted molecular biopsy approach for in situ cryogenic electron
+  tomography of vitreous brain tissue.* Cell Reports Methods 5(7):101080, 2025.
+  [doi:10.1016/j.crmeth.2025.101080](https://doi.org/10.1016/j.crmeth.2025.101080) (source of the Cryo-ET tomograms)
+- Adebo D., Kersley S., Pennington A., Darrow M. *Synchrotron-CT crops of Human Placental Tissue
+  Segmentation Dataset.* Zenodo, 2026. [doi:10.5281/zenodo.24831145](https://doi.org/10.5281/zenodo.24831145),
+  part of *Human Placenta Data, Crops and Tissue Segmentation of Synchrotron micro-CT images*,
+  BioImage Archive [S-BIAD4303](https://doi.org/10.6019/S-BIAD4303)
+- Berger C., Darrow M. *Machine Learning for Microscopy Hackathon 3 dataset: Evaluating performance
+  of machine-learning based cryo-FIB lamella segmentation.* Zenodo, 2026.
+  [doi:10.5281/zenodo.24786597](https://doi.org/10.5281/zenodo.24786597)
+
+**Methods**
+
+- Ronneberger O., Fischer P., Brox T. *U-Net: Convolutional networks for biomedical image
+  segmentation.* MICCAI 2015, LNCS 9351, 234–241.
+- Kerfoot E., Clough J., Oksuz I., Lee J., King A.P., Schnabel J.A. *Left-ventricle quantification
+  using residual U-Net.* STACOM 2018, LNCS 11395, 371–380 (residual U-Net used for Cryo-ET and sCT).
+- He K., Zhang X., Ren S., Sun J. *Deep residual learning for image recognition.* CVPR 2016
+  (ResNet-34 encoder, Cryo-FIB).
+- Deng J., Dong W., Socher R., Li L.-J., Li K., Fei-Fei L. *ImageNet: A large-scale hierarchical
+  image database.* CVPR 2009 (encoder pre-training).
+- Milletari F., Navab N., Ahmadi S.-A. *V-Net: Fully convolutional neural networks for volumetric
+  medical image segmentation.* 3DV 2016 (Dice loss).
+- Burges C., Shaked T., Renshaw E., Lazier A., Deeds M., Hamilton N., Hullender G. *Learning to rank
+  using gradient descent.* ICML 2005 (pairwise logistic ranking loss).
+- Lin J. *Divergence measures based on the Shannon entropy.* IEEE Trans. Inf. Theory 37(1):145–151,
+  1991 (Jensen–Shannon divergence, intensity fit).
+
+**Software**
+
+- Paszke A. et al. *PyTorch: An imperative style, high-performance deep learning library.*
+  NeurIPS 2019.
+- Cardoso M.J. et al. *MONAI: An open-source framework for deep learning in healthcare.*
+  [arXiv:2211.02701](https://arxiv.org/abs/2211.02701), 2022.
+- Iakubovskii P. *Segmentation Models Pytorch.*
+  [github.com/qubvel-org/segmentation_models.pytorch](https://github.com/qubvel-org/segmentation_models.pytorch), 2019.
+- Pedregosa F. et al. *Scikit-learn: Machine learning in Python.* JMLR 12:2825–2830, 2011.
+- Virtanen P. et al. *SciPy 1.0: Fundamental algorithms for scientific computing in Python.*
+  Nature Methods 17:261–272, 2020.
+- Harris C.R. et al. *Array programming with NumPy.* Nature 585:357–362, 2020.
+- van der Walt S. et al. *scikit-image: Image processing in Python.* PeerJ 2:e453, 2014.
+- McKinney W. *Data structures for statistical computing in Python.* Proc. SciPy 2010, 56–61.
+- Hunter J.D. *Matplotlib: A 2D graphics environment.* Computing in Science & Engineering
+  9(3):90–95, 2007.
+- Gohlke C. *tifffile.* [github.com/cgohlke/tifffile](https://github.com/cgohlke/tifffile).
 
 ## License
 
