@@ -104,8 +104,8 @@ features that need no training and can be read directly:
   A good mask cuts the image where its intensity statistics change.
 - **Shape priors:** how plausible the mask's objects are, compared with the GT masks of the
   *training* samples only. Cryo-ET: share of vesicles that are too small, too large or not
-  spherical enough, and how far the in-plane diameter and Z extent distributions are from the GT
-  ones. Cryo-FIB: deviation of the five class area fractions, class adjacencies, the vertical
+  spherical enough, and how far the in-plane diameter distribution is from the GT
+  one. Cryo-FIB: deviation of the five class area fractions, class adjacencies, the vertical
   class profile and the number of connected components per class from the GT layout, tiny
   fragments, and cracks lying outside the lamella. The prior statistics are refit for every
   held-out fold, so a sample is never compared with its own GT or with GT from its fold.
