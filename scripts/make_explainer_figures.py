@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-"""Explainer figures and fly-through GIFs for the slides and report (CPU, lightweight).
+"""Explainer figures for the report, plus optional fly-through GIFs and galleries (CPU, lightweight).
 
-Writes to presentation/figures/explainers/:
+Writes to report_figures/ (the first five are in REPORT.md and are made by default):
   mi_concept.png              intensity fit on a synthetic vesicle (too small / right / too big)
   mi_real_cryoet.png          the same measurement on a real Cryo-ET crop (GT, eroded, dilated)
   vesicle_prior_cryoet.png    shape prior: vesicle diameters of two candidates vs the training GT
@@ -15,8 +15,8 @@ Writes to presentation/figures/explainers/:
 Every prior shown is fit without the sample on display (as in cross-validation). Numbers printed
 on the figures are computed here, from the data shown.
 
-    python scripts/make_explainer_figures.py            # all
-    python scripts/make_explainer_figures.py --only mi_concept flythrough_cryoet
+    python scripts/make_explainer_figures.py            # the five report figures
+    python scripts/make_explainer_figures.py --only flythrough_cryoet gallery_cryofib
 """
 
 from __future__ import annotations
@@ -355,7 +355,7 @@ def gif_sct(out, data_root, sd, **_):
 def _missing(paths):
     miss = [str(x) for x in paths if not Path(x).is_file()]
     if miss:
-        print("  skipped, critic maps missing (see presentation/presentation.md, GPU step):", ", ".join(miss[:4]))
+        print("  skipped, critic maps missing (run scripts/score_candidates.py --save-critic-maps on a GPU):", ", ".join(miss[:4]))
     return bool(miss)
 
 
@@ -450,15 +450,16 @@ JOBS = {"mi_concept": fig_mi_concept, "mi_real_cryoet": fig_mi_real_cryoet, "ves
         "layout_prior": fig_layout_prior, "reference_maps": fig_reference_maps,
         "flythrough_cryoet": gif_cryoet, "flythrough_sct": gif_sct,
         "gallery_cryofib": gallery_cryofib, "gallery_cryoet": gallery_cryoet}
+REPORT_JOBS = ["mi_concept", "mi_real_cryoet", "vesicle_prior", "layout_prior", "reference_maps"]
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scores-dir", default=str(REPO_ROOT / "outputs" / "results"))
     ap.add_argument("--data-root", default=str(DEFAULT_DATA_ROOT))
-    ap.add_argument("--out-dir", default=str(REPO_ROOT / "presentation" / "figures" / "explainers"))
+    ap.add_argument("--out-dir", default=str(REPO_ROOT / "report_figures"))
     ap.add_argument("--dpi", type=int, default=200)
-    ap.add_argument("--only", nargs="*", default=list(JOBS), choices=list(JOBS))
+    ap.add_argument("--only", nargs="*", default=REPORT_JOBS, choices=list(JOBS))
     args = ap.parse_args()
     plt.rcParams["savefig.dpi"] = args.dpi
     plt.rcParams["savefig.facecolor"] = "#fafaf8"

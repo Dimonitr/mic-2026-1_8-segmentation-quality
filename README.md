@@ -7,6 +7,10 @@ without ground truth at inference time and **without comparing candidates with e
 Each candidate is judged from the image and that one mask.
 
 Method and results: [REPORT.md](REPORT.md).
+Submitted rankings: [submission/final/](submission/final/) — one CSV per dataset
+([Cryo-ET](submission/final/cryoet_ranking.csv), [sCT](submission/final/sct_ranking.csv),
+[Cryo-FIB](submission/final/cryofib_ranking.csv)) and one per ROI in `submission/final/<dataset>/`,
+each with a single `file` column ordered best → worst.
 
 ## How it works (one paragraph)
 
@@ -49,15 +53,15 @@ scripts/
   evaluate_reference_uncertainty.py  does the reference's uncertainty point to candidate errors? (CPU)
   assess_stability.py    augmentation-consistency check + error maps on all GT candidates (GPU)
   evaluate_stability.py  analysis of the above (CPU)
-  make_report_figures.py figures in report_figures/
-  make_slide_figures.py  extra figures for the video slides
-  make_explainer_figures.py  intensity-fit / shape-prior illustrations, galleries, fly-through GIFs
+  make_report_figures.py result figures in report_figures/
+  make_explainer_figures.py  intensity-fit / shape-prior / reference-map figures in report_figures/
+                             (optional: galleries, fly-through GIFs)
   run_pipeline.sbatch    the full pipeline as one sequential SLURM job
 splits/                  Cryo-FIB lamella groups and folds
 models/final_rankers/    fitted final scorers (JSON) + GT shape statistics for the priors
 submission/final/        submitted rankings: <dataset>_ranking.csv and <dataset>/<ROI>.csv
 submission/*.md          evaluation tables (ranking, error maps / review, stability, feature ablation)
-presentation/            video slides, narration script, slide figures
+report_figures/          figures used in REPORT.md
 ```
 
 ## Environment
@@ -167,6 +171,7 @@ the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and on
    python scripts/fit_final_ranker.py --export-dir submission/final
    python scripts/evaluate_review.py
    python scripts/make_report_figures.py
+   python scripts/make_explainer_figures.py
    ```
 
 `sbatch scripts/run_pipeline.sbatch all` runs steps 1–4 sequentially in a single job.
@@ -183,3 +188,7 @@ the challenge data). Outputs: `submission/heldout/<dataset>_ranking.csv` (and on
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## License
+
+[MIT](LICENSE)
