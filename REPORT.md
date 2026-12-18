@@ -73,7 +73,7 @@ as an independent opinion of what the image shows, not as an uncertainty estimat
 shows why Cryo-FIB AUROC must be read with care: with 0.5% wrong pixels, the trivial map already
 reaches 0.98, and the critic's advantage shows in AP (0.45 vs 0.22).
 
-![Reference uncertainty, disagreement and critic](presentation/figures/explainers/reference_maps_cryoet.png)
+![Reference uncertainty, disagreement and critic](report_figures/reference_maps_cryoet.png)
 
 **Figure 2.** One slice of an eroded Cryo-ET candidate. The reference's uncertainty marks the rims
 of every vesicle, wrong or not; its disagreement with the candidate and, more sharply, the critic's
@@ -110,8 +110,8 @@ features that need no training and can be read directly:
   fragments, and cracks lying outside the lamella. The prior statistics are refit for every
   held-out fold, so a sample is never compared with its own GT or with GT from its fold.
 
-![Intensity fit, concept](presentation/figures/explainers/mi_concept.png)
-![Intensity fit, real Cryo-ET crop](presentation/figures/explainers/mi_real_cryoet.png)
+![Intensity fit, concept](report_figures/mi_concept.png)
+![Intensity fit, real Cryo-ET crop](report_figures/mi_real_cryoet.png)
 
 **Figure 3.** Intensity fit. Top: on a synthetic vesicle, a mask that is too small or too big mixes
 the dark and bright intensity populations and has lower mutual information (MI) between label and
@@ -119,8 +119,8 @@ intensity. Bottom: the same measurement on a real Cryo-ET crop; the GT has the h
 whole tomograms the differences are much smaller, which is why this feature helps on Cryo-FIB and
 not on Cryo-ET.
 
-![Vesicle shape prior](presentation/figures/explainers/vesicle_prior_cryoet.png)
-![Lamella layout prior](presentation/figures/explainers/layout_prior_cryofib.png)
+![Vesicle shape prior](report_figures/vesicle_prior_cryoet.png)
+![Lamella layout prior](report_figures/layout_prior_cryofib.png)
 
 **Figure 4.** Shape priors. Top: in-plane vesicle diameters of an eroded and a dilated Cryo-ET
 candidate against the GT of the other four tomograms; the dilated mask is far from the prior, but
